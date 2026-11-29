@@ -10,6 +10,7 @@ import {
   GatewayConfigError,
   intempusGatewayTools,
   intempusToolCatalog,
+  type GatewayJsonObject,
   type GatewayToolResult,
   type IntempusGatewayOptions,
 } from '../src/gateway.js';
@@ -533,6 +534,48 @@ describe('Intempus gateway results', () => {
     expect(rest).toEqual([]);
     expect(JSON.parse(json!)).toEqual(result.structuredContent);
     expect(data(result)).toMatchObject({ id: 2, name: 'Bo', access: { userProfileId: 400 } });
+  });
+
+  it('sets a password only when an employee is created, and never changes the sign-in address of someone with access', async () => {
+    const fake = world();
+    const gw = gateway(fake, { policy: { enableWrites: true } });
+    const patches = () => fake.writes().filter(write => write.method === 'PATCH' && write.path.startsWith('employee/'));
+
+    // A password on update or offboard is refused before anything is sent.
+    for (const input of <GatewayJsonObject[]>[
+      { action: 'update', employeeId: 2, password: 'new-secret-123' },
+      { action: 'update', employeeId: 1, phone: '12345678', password: 'new-secret-123' },
+      { action: 'offboard', employeeId: 3, password: 'new-secret-123' },
+    ]) {
+      const refused = await gw.callTool('manage_employee', input);
+      expect(refused.isError, JSON.stringify(input)).toBe(true);
+    }
+    expect(fake.writes()).toEqual([]);
+
+    // Ann may log into the approval app; Cy has no profile to read: their sign-in address is not changed.
+    for (const input of <GatewayJsonObject[]>[
+      { action: 'update', employeeId: 1, email: 'new@example.com' },
+      { action: 'update', employeeId: 1, username: 'ann2' },
+      { action: 'update', employeeId: 3, email: 'new@example.com' },
+    ]) {
+      const refused = await gw.callTool('manage_employee', input);
+      expect(refused.isError, JSON.stringify(input)).toBe(true);
+    }
+    expect(patches()).toEqual([]);
+
+    // Bo has no login to the backend or the approval app: his address and phone can be corrected, without a password.
+    const ok = await gw.callTool('manage_employee', { action: 'update', employeeId: 2, email: 'bo@example.com', phone: '12345678' });
+    expect(ok.isError).toBeUndefined();
+    expect(patches()).toHaveLength(1);
+    expect(patches()[0]!.body).not.toHaveProperty('password');
+
+    // Master data of someone with access can still be corrected, as long as the sign-in address is left alone.
+    const phone = await gw.callTool('manage_employee', { action: 'update', employeeId: 1, phone: '87654321' });
+    expect(phone.isError).toBeUndefined();
+
+    // A new employee may get an initial password.
+    const created = await gw.callTool('manage_employee', { action: 'create', name: 'Dee', number: '4', username: 'dee', password: 'first-secret-123' });
+    expect(created.isError).toBeUndefined();
   });
 
   it('never returns a password, PIN or key, generated or read', async () => {

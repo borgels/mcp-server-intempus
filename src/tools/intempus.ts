@@ -468,7 +468,8 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
     {
       title: 'Create/Update/Offboard Employee (Intempus, admin)',
       description:
-        'create: new employee (optionally with a first contract via workModelId + contractStartDate). update: change master data. ' +
+        'create: new employee (optionally with a first contract via workModelId + contractStartDate); an initial password may be given only here. ' +
+        'update: change master data; never a password, and never the username or e-mail of someone who may log into the backend or the approval app. ' +
         'offboard: end open contracts on `date` (no time can be registered after it) and revoke backend/approval logins — this is how an employee is removed: ' +
         'Intempus refuses to delete an employee that has a user profile, and every employee gets one. ' +
         'Set username or email to the sign-in address so self-service can find the employee.',
@@ -484,7 +485,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
         departmentId: idSchema.nullable().optional(),
         employeeGroupId: idSchema.nullable().optional(),
         seniorityDate: dateSchema.optional(),
-        password: z.string().min(8).optional().describe('Initial app password. Omit to let Intempus generate one and email it (needs email); never returned.'),
+        password: z.string().min(8).optional().describe('create only: initial app password. Omit to let Intempus generate one and email it (needs email); never returned. Refused on update and offboard.'),
         workModelId: idSchema.optional().describe('create: also create a contract with this work model.'),
         contractStartDate: dateSchema.optional(),
         date: dateSchema.optional().describe('offboard: last day (default today).'),
@@ -494,6 +495,11 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
     async input =>
       audited('intempus_manage_employee', input, async () => {
         assertWritesEnabled(`${input.action} employee`);
+        // A password is set only when an employee is created (a new user). Changing an existing employee's password is
+        // never done here: it would let the caller sign in as that person, an administrator too.
+        if (input.action !== 'create' && input.password !== undefined) {
+          throw new IntempusToolError('Refused: a password is only set when an employee is created, never changed here. Nothing was changed.');
+        }
         const master = {
           name: input.name,
           number: input.number,
@@ -556,7 +562,17 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
           }
           const employeeId = requireId(input.employeeId, 'employeeId');
           if (input.action === 'update') {
-            await createOrUpdate(client, 'employee', employeeId, { ...master, password: input.password }, 'update employee');
+            // The sign-in address of someone with access to the backend or the approval app is not changed here: a new
+            // address could take over their login (a password reset goes to it). The profile must be read to know.
+            if (input.username !== undefined || input.email !== undefined) {
+              const access = (await getEmployee(client, employeeId)).access;
+              if (!access || access.mayLogIntoBackend !== false || access.mayLogIntoApproval !== false) {
+                throw new IntempusToolError(
+                  'Refused: the username or e-mail of someone who may log into the backend or the approval app (or whose access could not be read) is not changed here. Nothing was changed.',
+                );
+              }
+            }
+            await createOrUpdate(client, 'employee', employeeId, master, 'update employee');
             return jsonResult({ updated: await getEmployee(client, employeeId) });
           }
           return jsonResult(await offboardEmployee(client, employeeId, input.date ?? today()));

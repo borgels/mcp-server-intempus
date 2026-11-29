@@ -37,6 +37,7 @@ Every role gets `intempus_whoami` (shows your roles and linked employee), `intem
 - **Forwarded headers need the bearer token.** The HTTP transport refuses to start with `INTEMPUS_TRUST_FORWARDED_USER=true` and no `MCP_HTTP_TOKEN`; `X-MCP-User` and `X-MCP-Roles` are honored only under both. The token is compared in constant time.
 - **Writes need `INTEMPUS_ENABLE_WRITES=true`** — checked in the policy and again in every write path.
 - **Attribution.** The API key belongs to one Intempus user, so Intempus' own history shows that user for every change. The JSONL audit (`INTEMPUS_AUDIT_LOG`) records the signed-in user, roles, tool and a hash of the arguments (plus the operation hash on commits); requests without `X-MCP-User` are refused when trust is enabled.
+- Passwords are set only for a new employee (`manage_employee` `create`); an update never changes a password, nor the sign-in address of someone with access to the backend or the approval app.
 - No credentials in tool arguments or results: generated passwords are never echoed, password/PIN fields are stripped from raw reads, `api_key`/`outlook_credential` are not readable.
 
 ## Not possible via Intempus' public API
