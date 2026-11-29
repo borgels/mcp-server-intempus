@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1
+
+- `manage_employee` sets a password only when an employee is created. A
+  `password` on `update` or `offboard` is refused before anything is sent; an
+  update never sends one. Changing an existing employee's password would let
+  the caller sign in as that person, an administrator too.
+- `manage_employee` with `update` does not change the `username` or `email` of
+  someone who may log into the backend or the approval app, or whose access
+  cannot be read: a new sign-in address could take over their login. Other
+  master data can still be corrected.
+
 ## 0.6.0
 
 - Gateway: acting as the person. The call context takes `actAs: { email,

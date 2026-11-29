@@ -392,7 +392,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     name: 'manage_employee',
     title: 'Create, update or offboard an employee',
     description:
-      'create: a new employee, optionally with a first contract (workModelId and contractStartDate). update: change master data. offboard: end open contracts on `date` and revoke logins, which is how an employee is removed. Set username or email to the sign-in address. A password Intempus or this server generates is never returned.',
+      'create: a new employee, optionally with a first contract (workModelId and contractStartDate); an initial password only here. update: change master data, never a password, and never the username or e-mail of someone who may log into the backend or the approval app. offboard: end open contracts on `date` and revoke logins, which is how an employee is removed. Set username or email to the sign-in address. A password Intempus or this server generates is never returned.',
     riskLevel: 'write',
     summary: 'Intempus employee saved.',
     upstream: [
