@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.2
+
+- Nothing read from Intempus is kept between calls anymore, in the MCP server
+  and in the gateway. The employee list (names, usernames, emails), the
+  caller's own employee, an approver's scope and the company were kept in
+  memory (the employee list for 60 seconds, the company and the caller for the
+  life of the process); every tool call now reads them fresh. Within one call
+  the employee list is read once and shared by the steps that need it, so a
+  call asks Intempus for it no more often than before.
+- CI: every checkout runs with `persist-credentials: false`.
+
 ## 0.6.1
 
 - `manage_employee` sets a password only when an employee is created. A

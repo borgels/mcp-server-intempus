@@ -1,6 +1,5 @@
 import { vi } from 'vitest';
 import { IntempusClient } from '../src/intempus/client.js';
-import { clearEmployeeCache } from '../src/intempus/identity.js';
 
 type Row = Record<string, unknown> & { id: number };
 
@@ -33,7 +32,6 @@ export class FakeIntempus {
   }
 
   client(): IntempusClient {
-    clearEmployeeCache();
     return new IntempusClient({
       username: 'Api@User.dk',
       apiKey: 'k3y',

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { HttpMethod, IntempusClient, IntempusObject } from './client.js';
-import { clearEmployeeCache } from './identity.js';
+import { forgetEmployees } from './identity.js';
 import { assertWritesEnabled } from './policy.js';
 
 /**
@@ -127,7 +127,7 @@ export async function commitPreparedOperation(client: IntempusClient, operation:
     }
   }
   if (operation.kind === 'delete' || operation.kind === 'set_contract_locked_date') {
-    clearEmployeeCache(client);
+    forgetEmployees(client);
   }
   const failed = results.find(result => !result.ok);
   return {

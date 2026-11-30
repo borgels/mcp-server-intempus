@@ -12,7 +12,7 @@ import {
   workReportView,
   workTypeView,
 } from './format.js';
-import { contractOn, contractsOf, listEmployeesCached, type ContractSummary } from './identity.js';
+import { contractOn, contractsOf, readEmployees, type ContractSummary } from './identity.js';
 import { IntempusToolError } from '../errors.js';
 import { assertWritesEnabled } from './policy.js';
 
@@ -150,7 +150,7 @@ export async function plannedWork(client: IntempusClient, input: { employeeIds?:
 
 export async function listEmployees(client: IntempusClient, input: { query?: string; activeOnly?: boolean }) {
   const needle = input.query?.trim().toLowerCase();
-  const rows = (await listEmployeesCached(client))
+  const rows = (await readEmployees(client))
     .filter(row => !input.activeOnly || row.active_contract === true)
     .filter(row => !needle || [row.name, row.number, row.username, row.email, row.initial].some(value => String(value ?? '').toLowerCase().includes(needle)));
   return { count: rows.length, employees: rows.map(row => employeeView(row)) };
@@ -182,7 +182,7 @@ export async function listResponsibilities(client: IntempusClient) {
     client.listAll('responsible_for_employee/'),
     client.listAll('responsible_for_department/'),
     client.listAll('responsible_for_case/'),
-    listEmployeesCached(client),
+    readEmployees(client),
   ]);
   const names = new Map(employees.map(row => [Number(row.id), `${String(row.name ?? '')} (${String(row.number ?? '')})`]));
   const assignment = (rows: IntempusObject[], field: string) =>
