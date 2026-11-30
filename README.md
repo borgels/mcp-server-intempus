@@ -53,7 +53,7 @@ Verified live on 2026-09-29 (details in [docs/api-notes.md](docs/api-notes.md)):
 Verified against a production account on 2026-09-29; details in [docs/api-notes.md](docs/api-notes.md).
 
 - Auth `Authorization: ApiKey <username>:<key>`; the username is **case-sensitive**.
-- `employee` cannot be filtered on email, and username has no case-insensitive filter, so identity is matched in memory (cached 60 s).
+- `employee` cannot be filtered on email, and username has no case-insensitive filter, so identity is matched in memory. The employee list is read fresh for every tool call (once per call) and never kept after it.
 - `explored_employee_balance` and `schedule` answer HTTP 500 to cursor pagination; the client falls back to offset paging.
 - Relations are URIs in lists but embedded objects in some detail responses (e.g. `work_type.work_model`); both are handled.
 - Holiday balances accrue at month end: a balance "as of today" does not include this month's accrual yet.
@@ -286,8 +286,8 @@ that throws on a start record refuses the call. Without `policy` the instance
 has writes off, no disabled tools and no audit. Every call runs in a call
 scope of its own (AsyncLocalStorage), so a call made from inside another
 instance's call never inherits its policy, sink, redactor or caller. There is
-no process-wide registry of keys, and the cached employees and company are
-kept per instance.
+no process-wide registry of keys, and nothing read from Intempus (employees,
+company) is kept between calls: each call reads what it needs again.
 
 **Results.** A successful result has `structuredContent` and one text block:
 a short summary, a blank line, and the same data as compact JSON. Passwords,

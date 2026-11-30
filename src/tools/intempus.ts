@@ -13,10 +13,10 @@ import {
 import { idFromUri, pathSegment, type IntempusClient, type IntempusObject, type QueryValue } from '../intempus/client.js';
 import { caseView, customerView, employeeView, normalizeTime, sanitizeRaw, today, workReportView } from '../intempus/format.js';
 import {
-  clearEmployeeCache,
+  forgetEmployees,
   contractOn,
   contractsOf,
-  listEmployeesCached,
+  readEmployees,
   resolveEmployee,
   type ResolvedEmployee,
 } from '../intempus/identity.js';
@@ -54,6 +54,7 @@ import {
   type TimeTarget,
 } from '../intempus/resources.js';
 import { ApproverScope } from '../intempus/scope.js';
+import { onceInToolCall, withToolCall } from '../intempus/tool-call.js';
 
 export interface RegisterOptions {
   /** Gateway-verified UPN of the requesting user. */
@@ -95,25 +96,22 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
   const isApprover = roles.includes('approver');
   const actingAs = options.onBehalfOf ?? options.actingAs ?? '(no forwarded identity)';
 
-  let selfPromise: Promise<ResolvedEmployee> | undefined;
+  // The caller's employee and approver scope are read from Intempus in each tool call and never kept after it.
   const self = (): Promise<ResolvedEmployee> => {
     if (options.resolveSelf) {
       return options.resolveSelf();
     }
-    if (!options.onBehalfOf) {
+    const onBehalfOf = options.onBehalfOf;
+    if (!onBehalfOf) {
       return Promise.reject(
         new Error('No requesting user identity available. This tool requires the gateway to forward the verified user (X-MCP-User).'),
       );
     }
-    selfPromise ??= resolveEmployee(client, options.onBehalfOf);
-    return selfPromise;
+    return onceInToolCall(options, 'self', () => resolveEmployee(client, onBehalfOf));
   };
 
-  let scopePromise: Promise<ApproverScope> | undefined;
-  const scope = (): Promise<ApproverScope> => {
-    scopePromise ??= self().then(me => new ApproverScope(client, me));
-    return scopePromise;
-  };
+  const scope = (): Promise<ApproverScope> =>
+    onceInToolCall(options, 'scope', () => self().then(me => new ApproverScope(client, me)));
 
   const register: typeof server.registerTool = (name, config, handler) => {
     if (!available.has(name)) {
@@ -123,7 +121,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
   };
 
   const audited = <T>(tool: string, input: unknown, call: () => Promise<T>, extra?: { operationHash?: string }) =>
-    run(tool, { actingAs, roles, ...extra }, input, call);
+    run(tool, { actingAs, roles, ...extra }, input, () => withToolCall(call));
 
   // ------------------------------------------------------------ common
 
@@ -577,7 +575,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
           }
           return jsonResult(await offboardEmployee(client, employeeId, input.date ?? today()));
         } finally {
-          clearEmployeeCache(client);
+          forgetEmployees(client);
         }
       }),
   );
@@ -622,7 +620,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
           await createOrUpdate(client, 'contract', contractId, { ...body, employee: undefined }, 'update contract');
           return jsonResult(await client.get(`contract/${contractId}/`));
         } finally {
-          clearEmployeeCache(client);
+          forgetEmployees(client);
         }
       }),
   );
@@ -936,7 +934,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
     async input =>
       audited('intempus_get_employee_balances', input, async () => {
         const employeeIds =
-          input.employeeIds ?? (await listEmployeesCached(client)).filter(row => row.active_contract === true).map(row => Number(row.id));
+          input.employeeIds ?? (await readEmployees(client)).filter(row => row.active_contract === true).map(row => Number(row.id));
         return jsonResult(await employeeBalances(client, { employeeIds, from: input.from, to: input.to, visibility: 'admin' }));
       }),
   );
@@ -1171,24 +1169,18 @@ function currentWorkModels(contracts: ReturnType<typeof contractsOf>): number[] 
   return [...new Set(ids)];
 }
 
-/** Per client, so a gateway instance (one tenant) never uses another instance's company. */
-const companyUriCache = new WeakMap<IntempusClient, string>();
-
+/** The company the API user sees, read from Intempus each time it is needed (never kept between calls). */
 async function companyUri(client: IntempusClient): Promise<string> {
-  const cached = companyUriCache.get(client);
-  if (cached) return cached;
   const companies = (await client.listAll<IntempusObject>('company/', {}, 10)).items;
   if (companies.length !== 1) {
     throw new IntempusToolError(`The API user sees ${companies.length} Intempus companies; exactly one is supported.`);
   }
-  const uri = String(companies[0]!.resource_uri ?? client.uri('company', Number(companies[0]!.id)));
-  companyUriCache.set(client, uri);
-  return uri;
+  return String(companies[0]!.resource_uri ?? client.uri('company', Number(companies[0]!.id)));
 }
 
 async function assertUniqueEmployee(client: IntempusClient, input: { number?: string; username?: string; email?: string }) {
   const lower = (value: unknown) => String(value ?? '').trim().toLowerCase();
-  for (const row of await listEmployeesCached(client)) {
+  for (const row of await readEmployees(client)) {
     if (input.number && String(row.number ?? '') === input.number) {
       throw new IntempusToolError(`Employee number ${input.number} is already used by employee ${idText(row.id)}.`);
     }
@@ -1202,8 +1194,8 @@ async function assertUniqueEmployee(client: IntempusClient, input: { number?: st
 }
 
 async function findEmployeeId(client: IntempusClient, input: { number?: string; username?: string; name?: string }): Promise<number> {
-  clearEmployeeCache(client);
-  const rows = await listEmployeesCached(client);
+  forgetEmployees(client);
+  const rows = await readEmployees(client);
   const match = rows.find(row =>
     (input.number && String(row.number ?? '') === input.number) ||
     (input.username && String(row.username ?? '') === input.username),

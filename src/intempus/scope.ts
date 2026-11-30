@@ -1,5 +1,5 @@
 import { idFromUri, type IntempusClient, type IntempusObject } from './client.js';
-import { listEmployeesCached, type ResolvedEmployee } from './identity.js';
+import { readEmployees, type ResolvedEmployee } from './identity.js';
 import { approverUnassignedScope } from './policy.js';
 
 export type ApproverLevel = 'second_approver' | 'final_approver' | string;
@@ -82,7 +82,7 @@ export class ApproverScope {
 
     if (departmentIds.length > 0) {
       const departments = new Set(departmentIds);
-      for (const employee of await listEmployeesCached(this.client)) {
+      for (const employee of await readEmployees(this.client)) {
         const department = idFromUri(employee.department);
         if (department !== undefined && departments.has(department)) {
           employeeIds.add(Number(employee.id));
@@ -109,7 +109,7 @@ export class ApproverScope {
   /** Employees whose time this approver may see. */
   async employees(): Promise<IntempusObject[]> {
     const scope = await this.load();
-    const rows = await listEmployeesCached(this.client);
+    const rows = await readEmployees(this.client);
     if (scope.all) return rows;
     const allowed = new Set(scope.employeeIds);
     return rows.filter(row => allowed.has(Number(row.id)));

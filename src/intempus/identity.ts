@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { idFromUri, type IntempusClient, type IntempusObject } from './client.js';
+import { forgetInToolCall, onceInToolCall } from './tool-call.js';
 
 export interface ContractSummary {
   id: number;
@@ -24,41 +25,27 @@ export interface ResolvedEmployee {
   contracts: ContractSummary[];
 }
 
-const CACHE_TTL_MS = 60_000;
-/** Per client, so a gateway instance (one tenant) never sees another instance's employees. */
-const employeeCache = new WeakMap<IntempusClient, { at: number; rows: Promise<IntempusObject[]> }>();
+const EMPLOYEES = 'employees';
 
 /**
- * All employees, cached briefly per client. Intempus does not allow
- * filtering employees on email ("The 'email' field does not allow
- * filtering", verified 2026-09-29) and username has no case-insensitive
- * filter, so identity is matched in memory. Companies here are small.
+ * All employees, read fresh from Intempus for every tool call and never kept
+ * after it. Within one call the list is read once and shared by the steps that
+ * need it (finding the caller, an approver's departments, the team), so a call
+ * does not ask Intempus for it twice. Intempus does not allow filtering
+ * employees on email ("The 'email' field does not allow filtering", verified
+ * 2026-09-29) and username has no case-insensitive filter, so identity is
+ * matched in memory. Companies here are small.
  */
-export async function listEmployeesCached(client: IntempusClient): Promise<IntempusObject[]> {
-  const hit = employeeCache.get(client);
-  if (hit && hit.at > clearedAt && Date.now() - hit.at < CACHE_TTL_MS) {
-    return hit.rows;
-  }
-  const rows = client.listAll<IntempusObject>('employee/', {}, 10_000).then(result => result.items);
-  const entry = { at: Date.now(), rows };
-  employeeCache.set(client, entry);
-  rows.catch(() => {
-    if (employeeCache.get(client) === entry) employeeCache.delete(client);
-  });
-  return rows;
+export function readEmployees(client: IntempusClient): Promise<IntempusObject[]> {
+  return onceInToolCall(client, EMPLOYEES, () =>
+    client.listAll<IntempusObject>('employee/', {}, 10_000).then(result => result.items),
+  );
 }
 
-/** Forget the cached employees of one client (after a change), or of every client. */
-export function clearEmployeeCache(client?: IntempusClient): void {
-  if (client) {
-    employeeCache.delete(client);
-  } else {
-    clearedAt = Date.now();
-  }
+/** After a change to employees in this tool call: the next read of the list goes to Intempus again. */
+export function forgetEmployees(client: IntempusClient): void {
+  forgetInToolCall(client, EMPLOYEES);
 }
-
-/** Entries cached before this time are stale (clearEmployeeCache() without a client; a WeakMap cannot be cleared). */
-let clearedAt = 0;
 
 /**
  * Explicit sign-in address (UPN) → Intempus employee number overrides, for employees
@@ -115,7 +102,7 @@ export async function resolveEmployee(
   if (!wanted) {
     throw new Error('Empty user identity; the gateway must forward the verified user (X-MCP-User).');
   }
-  const employees = await listEmployeesCached(client);
+  const employees = await readEmployees(client);
 
   if (options.identityMap === false) {
     // The gateway: one employee whose username or work email is the address, and no other employee with it in either
