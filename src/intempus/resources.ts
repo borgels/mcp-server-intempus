@@ -455,7 +455,7 @@ export { contractsOf };
 /*
  * Error texts quote only our own words, the caller's input and values of a
  * fixed shape (ids, dates): a name or other text Intempus returned never goes
- * into an error (see the threat model in the README).
+ * into an error (see the threat model in docs/security.md).
  */
 
 /** An Intempus id as error text: a positive whole number, or "?". */
