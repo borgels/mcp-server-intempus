@@ -16,12 +16,15 @@
   reason or a work type's name. Intempus has no billable mark, so
   `billableHours` is `null`. `complete` is false when more than 20,000
   registrations were in the period, or when not every work type could be
-  read (absence could then count as work). Hours are rounded half away from
-  zero on the decimal value (1.005 is 1.01).
+  read (absence could then count as work). Hours are added up exactly from
+  their decimal value and only the sums rounded, half away from zero (1.005
+  is 1.01). A period must lie in the years 1900 to 9998.
 - The two tools declare the fixed form of their answer (`outputSchema`) in the
   gateway's definitions and catalog and on the MCP server (stdio and HTTP),
   and every successful answer carries its data as `structuredContent` in that
-  form (`test/output-schema.test.ts`, also over an MCP client).
+  form (`test/output-schema.test.ts`, also over an MCP client). The gateway
+  checks the final answer against the form after redaction and gives an error
+  instead of an answer out of its form.
 
 ## 0.6.2
 

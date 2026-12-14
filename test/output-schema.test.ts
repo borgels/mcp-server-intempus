@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIntempusGateway, intempusGatewayTools, intempusToolCatalog, type GatewayJsonObject, type GatewayToolResult } from '../src/gateway.js';
-import { HOURS_SUMMARY_OUTPUT, round2 } from '../src/intempus/hours.js';
+import { HOURS_SUMMARY_OUTPUT, nanoToHours, round2, toNano } from '../src/intempus/hours.js';
 import { createServer } from '../src/server.js';
 import { FakeIntempus, jsonResponse, seed, uri } from './fake-intempus.js';
 
@@ -181,6 +181,10 @@ describe('hours_summary', () => {
       { fromDate: '2026-09-27', toDate: '2026-09-21' },
       { fromDate: '2025-01-01', toDate: '2026-09-21' },
       { fromDate: '2026-02-30' },
+      // A date counted from the given one would not be a real date.
+      { toDate: '0000-01-01' },
+      { fromDate: '9999-12-31' },
+      { fromDate: '1899-12-31', toDate: '1900-01-06' },
     ]) {
       const fake = world();
       const result = await gateway(fake).callTool('hours_summary', input);
@@ -188,6 +192,20 @@ describe('hours_summary', () => {
       expect(text(result)).toMatch(/^Refused: .*Nothing was sent\.$/);
       expect(fake.calls.filter(call => call.path === 'work_report/')).toHaveLength(0);
     }
+  });
+});
+
+describe('the final answer', () => {
+  it('is an error, not a success out of its form, when redaction turned an hours figure into the marker', async () => {
+    // A synthetic key that shares a piece ("123.46") with an hours figure.
+    const key = 'Zq7pX2vK9mWb4TnR8yLc3HdJ123.46Qe'; // gitleaks:allow (test value, not a credential)
+    const fake = world();
+    fake.db.work_report = [report(1, 2, 'Bo', '2026-09-21', '123.46')];
+    const gw = createIntempusGateway({ apiUser: USER, apiKey: key, fetchImpl: fake.fetchImpl, timeoutMs: 5_000, policy: {} });
+    const result = await gw.callTool('hours_summary', { fromDate: '2026-09-21', toDate: '2026-09-27' });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(text(result)).not.toContain('123.46');
   });
 });
 
@@ -262,5 +280,28 @@ describe('rounding', () => {
     expect(round2(7.333333 + 7.5)).toBe(14.83);
     expect(round2(0)).toBe(0);
     expect(Object.is(round2(-0.001), 0)).toBe(true);
+  });
+
+  it('adds up the decimal amounts exactly before rounding', () => {
+    // 3,000 × 23.999995 is exactly 71,999.985, which rounds to 71,999.99 (adding up in binary gives 71,999.98499…).
+    let sum = 0n;
+    for (let i = 0; i < 3000; i += 1) sum += toNano('23.999995');
+    expect(nanoToHours(sum)).toBe(71_999.99);
+    expect(nanoToHours(toNano('7.333333') + toNano('7.5'))).toBe(14.83);
+    expect(nanoToHours(toNano(' 1.005 '))).toBe(1.01);
+    expect(nanoToHours(toNano('-1.005'))).toBe(-1.01);
+    expect(nanoToHours(toNano('2.5E1'))).toBe(25);
+    expect(nanoToHours(toNano(8))).toBe(8);
+    for (const bad of ['', 'abc', '.', '-', null, undefined, Number.NaN, {}]) expect(toNano(bad)).toBe(0n);
+  });
+
+  it('sums 3,000 registrations of 23.999995 hours to 71,999.99 in the answer', async () => {
+    const fake = world();
+    fake.db.work_report = Array.from({ length: 3000 }, (_, index) => report(index + 1, 2, 'Bo', '2026-09-22', '23.999995'));
+    const answer = data(await gateway(fake).callTool('hours_summary', { fromDate: '2026-09-21', toDate: '2026-09-27' }));
+    expectFits('hours_summary', answer);
+    expect(answer.totals.hours).toBe(71_999.99);
+    expect(answer.byEmployee[0].hours).toBe(71_999.99);
+    expect(answer.byDay[1].hours).toBe(71_999.99);
   });
 });

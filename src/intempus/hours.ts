@@ -107,13 +107,13 @@ export interface HoursSummaryQuery {
   limit?: number;
 }
 
-interface EmployeeHours {
+/** One employee's sums while adding up, in billionths of an hour. */
+interface EmployeeSums {
   employeeId: string;
   name: string | null;
-  hours: number;
-  billableHours: null;
-  absenceHours: number;
-  caseHours: number;
+  hours: bigint;
+  absenceHours: bigint;
+  caseHours: bigint;
   registrations: number;
 }
 
@@ -127,15 +127,44 @@ export function isHourUnit(unit: unknown): boolean {
   return key === '' || HOUR_UNITS.has(key);
 }
 
+/** Hours are added up exactly, as whole billionths of an hour, and only the sums are rounded. */
+const NANO = 1_000_000_000n;
+const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?$/;
+
 /**
- * Rounded half away from zero to two decimals on the decimal value: the sum is first cut to nine decimals, so the
- * binary error of adding up (1.0049999…) does not decide the rounding, then rounded as text (1.005 becomes 1.01).
+ * An amount as whole billionths of an hour, read from its decimal text ("7.333333", "1.005"); a number is read as
+ * the decimal it prints as. Beyond nine decimals it is rounded half away from zero. Anything else is 0.
  */
+export function toNano(value: unknown): bigint {
+  let text = typeof value === 'string' ? value.trim() : typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+  let match = DECIMAL.exec(text);
+  if (!match || (match[2] === '' && (match[3] ?? '') === '')) {
+    // Exponent form ("1e-7", "2.5E3"): through the number, at nine decimals.
+    const number = Number(text);
+    if (text === '' || !Number.isFinite(number) || Math.abs(number) >= 1e21) return 0n;
+    text = number.toFixed(9);
+    match = DECIMAL.exec(text);
+    if (!match) return 0n;
+  }
+  const [, sign, whole = '', fraction = ''] = match;
+  const digits = `${whole || '0'}${fraction.padEnd(10, '0').slice(0, 10)}`;
+  // Ten decimals read, the tenth decides the rounding of the ninth.
+  const tenths = BigInt(digits);
+  const nano = (tenths + 5n) / 10n;
+  return sign === '-' ? -nano : nano;
+}
+
+/** Billionths of an hour as hours with two decimals, rounded half away from zero (1.005 is 1.01). */
+export function nanoToHours(nano: bigint): number {
+  const abs = nano < 0n ? -nano : nano;
+  const cents = (abs + NANO / 200n) / (NANO / 100n);
+  return (nano < 0n ? -Number(cents) : Number(cents)) / 100 + 0;
+}
+
+/** Rounded half away from zero to two decimals on the decimal value (1.005 becomes 1.01). */
 export function round2(value: number): number {
   if (!Number.isFinite(value)) return value;
-  const abs = Math.abs(Number(value.toFixed(9)));
-  const rounded = Number(`${Math.round(Number(`${abs}e2`))}e-2`);
-  return Number.isFinite(rounded) ? Math.sign(value) * rounded + 0 : Math.round(value * 100) / 100;
+  return nanoToHours(toNano(value));
 }
 
 /** Monday of the week of `date` (YYYY-MM-DD). */
@@ -147,6 +176,16 @@ export function mondayOf(date: string): string {
 /** Days from `from` to `to`, both included. */
 function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000) + 1;
+}
+
+/** The years a period may lie in, so a date counted from a given one is still a real YYYY-MM-DD date. */
+const MIN_YEAR = 1900;
+const MAX_YEAR = 9998;
+
+function inRange(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !isRealDate(date)) return false;
+  const year = Number(date.slice(0, 4));
+  return year >= MIN_YEAR && year <= MAX_YEAR;
 }
 
 function isRealDate(value: string): boolean {
@@ -165,6 +204,9 @@ export function summaryPeriod(fromDate: string | undefined, toDate: string | und
   const monday = mondayOf(today());
   const from = fromDate ?? (toDate !== undefined ? addDays(toDate, -6) : monday);
   const to = toDate ?? (fromDate !== undefined ? addDays(fromDate, 6) : addDays(monday, 6));
+  if (!inRange(from) || !inRange(to)) {
+    throw new IntempusToolError(`Refused: the period must lie in the years ${MIN_YEAR} to ${MAX_YEAR}. Nothing was sent.`);
+  }
   if (to < from) throw new IntempusToolError('Refused: toDate is before fromDate. Nothing was sent.');
   if (daysBetween(from, to) > MAX_PERIOD_DAYS) {
     throw new IntempusToolError(`Refused: the period is longer than ${MAX_PERIOD_DAYS} days. Nothing was sent.`);
@@ -172,9 +214,8 @@ export function summaryPeriod(fromDate: string | undefined, toDate: string | und
   return { fromDate: from, toDate: to };
 }
 
-function amountOf(row: IntempusObject): number {
-  const value = Number(row.amount);
-  return Number.isFinite(value) ? value : 0;
+function amountOf(row: IntempusObject): bigint {
+  return toNano(row.amount);
 }
 
 function startDateOf(row: IntempusObject): string | undefined {
@@ -206,12 +247,12 @@ export async function hoursSummary(client: IntempusClient, input: HoursSummaryQu
   const absence = new Set(workTypes.items.filter(row => row.vacation_or_leave === true).map(row => Number(row.id)));
 
   const days = daysBetween(period.fromDate, period.toDate);
-  const byDay: Map<string, number> | undefined =
-    days <= MAX_BY_DAY ? new Map(Array.from({ length: days }, (_, index) => [addDays(period.fromDate, index), 0])) : undefined;
-  const people = new Map<string, EmployeeHours>();
-  let hours = 0;
-  let absenceHours = 0;
-  let caseHours = 0;
+  const byDay: Map<string, bigint> | undefined =
+    days <= MAX_BY_DAY ? new Map(Array.from({ length: days }, (_, index) => [addDays(period.fromDate, index), 0n])) : undefined;
+  const people = new Map<string, EmployeeSums>();
+  let hours = 0n;
+  let absenceHours = 0n;
+  let caseHours = 0n;
   let registrations = 0;
   let otherUnitRegistrations = 0;
 
@@ -237,12 +278,11 @@ export async function hoursSummary(client: IntempusClient, input: HoursSummaryQu
         ({
           employeeId,
           name: typeof row.employee_name === 'string' && row.employee_name.trim() !== '' ? row.employee_name.trim() : null,
-          hours: 0,
-          billableHours: null,
-          absenceHours: 0,
-          caseHours: 0,
+          hours: 0n,
+          absenceHours: 0n,
+          caseHours: 0n,
           registrations: 0,
-        } satisfies EmployeeHours);
+        } satisfies EmployeeSums);
       person.hours += amount;
       if (isAbsence) person.absenceHours += amount;
       if (onCase) person.caseHours += amount;
@@ -252,7 +292,15 @@ export async function hoursSummary(client: IntempusClient, input: HoursSummaryQu
   }
 
   const ranked = [...people.values()]
-    .map(person => ({ ...person, hours: round2(person.hours), absenceHours: round2(person.absenceHours), caseHours: round2(person.caseHours) }))
+    .map(person => ({
+      employeeId: person.employeeId,
+      name: person.name,
+      hours: nanoToHours(person.hours),
+      billableHours: null,
+      absenceHours: nanoToHours(person.absenceHours),
+      caseHours: nanoToHours(person.caseHours),
+      registrations: person.registrations,
+    }))
     .sort((a, b) => b.hours - a.hours || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'da') || a.employeeId.localeCompare(b.employeeId));
 
   return {
@@ -261,16 +309,16 @@ export async function hoursSummary(client: IntempusClient, input: HoursSummaryQu
     // Without every work type, absence could be counted as work.
     complete: !reports.truncated && !workTypes.truncated,
     totals: {
-      hours: round2(hours),
+      hours: nanoToHours(hours),
       billableHours: null,
       nonBillableHours: null,
-      absenceHours: round2(absenceHours),
-      caseHours: round2(caseHours),
+      absenceHours: nanoToHours(absenceHours),
+      caseHours: nanoToHours(caseHours),
       registrations,
       employees: people.size,
       otherUnitRegistrations,
     },
     byEmployee: ranked.slice(0, limit),
-    byDay: byDay ? [...byDay.entries()].map(([date, value]) => ({ date, hours: round2(value) })) : null,
+    byDay: byDay ? [...byDay.entries()].map(([date, value]) => ({ date, hours: nanoToHours(value) })) : null,
   };
 }

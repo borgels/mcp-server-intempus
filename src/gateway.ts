@@ -686,6 +686,11 @@ export const intempusToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreez
 
 /** The MCP server names of the gateway tools. */
 const GATEWAY_TOOL_NAMES: readonly string[] = GATEWAY_TOOLS.map(tool => registeredName(tool.name));
+
+/** The tools with a fixed form, by registered name, with the form to check each final answer against. */
+const FIXED_FORMS: ReadonlyMap<string, z.ZodType> = new Map(
+  GATEWAY_TOOLS.filter(tool => tool.outputSchema).map(tool => [registeredName(tool.name), z.fromJSONSchema(tool.outputSchema as never)]),
+);
 const SUMMARIES: ReadonlyMap<string, string> = new Map(GATEWAY_TOOLS.map(tool => [registeredName(tool.name), tool.summary]));
 const GATEWAY_NAMES: ReadonlyMap<string, string> = new Map(GATEWAY_TOOLS.map(tool => [registeredName(tool.name), tool.name]));
 
@@ -911,9 +916,17 @@ function buildIntempusGateway(options: IntempusGatewayOptions, apiKey: string, r
       }
 
       const result = await tool.handler(parsed.data as Record<string, unknown>);
-      return await normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Intempus gateway result.', data =>
+      const normalized = await normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Intempus gateway result.', data =>
         protectPersonalData(name, data),
       );
+      // A fixed form is checked on the final answer, after redaction: redaction can turn a number into its marker,
+      // and an answer out of its form is not passed on as a success.
+      const form = FIXED_FORMS.get(name);
+      if (form && !normalized.isError && !form.safeParse(normalized.structuredContent).success) {
+        await writeAuditEvent({ tool: name, action: 'rejected', reason: 'answer out of its fixed form' });
+        return errorResult(GATEWAY_FAILED_TEXT);
+      }
+      return normalized;
     } catch (error) {
       // Not made as the person: our fixed text and the refusal, never the address.
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);
