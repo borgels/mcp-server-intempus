@@ -19,6 +19,7 @@ import {
 import { DEFAULT_BASE_URL, DEFAULT_TIMEOUT_MS, IntempusClient } from './intempus/client.js';
 import { REDACTION_MARKER, SecretRedactor } from './secret-redactor.js';
 import { registerIntempusTools } from './tools/intempus.js';
+import { HOURS_SUMMARY_OUTPUT } from './intempus/hours.js';
 import {
   ABSENCE_VIEW_TOOLS,
   maskAbsenceViews,
@@ -88,6 +89,13 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, on the tools whose
+   * answer the server composes itself (hours_summary, my_hours_summary). A successful call returns its data as
+   * `structuredContent` in this form, so a host can list the form and check each answer against it. Absent on the
+   * tools that pass Intempus' records on.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -141,6 +149,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Intempus request the tool may make. Empty for a tool that does not call Intempus. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -220,6 +230,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   upstream: readonly GatewayUpstreamOperation[];
   broad?: boolean;
   self?: boolean;
+  outputSchema?: GatewayJsonObject;
 }> = [
   {
     name: 'search_capabilities',
@@ -284,6 +295,16 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     riskLevel: 'read',
     summary: 'Intempus time registrations.',
     upstream: [get('/work_report/'), get('/work_type/')],
+  },
+  {
+    name: 'hours_summary',
+    title: 'Hours summary',
+    description:
+      'Registered hours of everyone, some employees or one case in a period (default this week), summed: in total, on cases, absence, per employee with the most hours first, and per day. Only work types counted in hours; never an absence reason.',
+    riskLevel: 'read',
+    summary: 'Intempus hours summary.',
+    upstream: [get('/work_report/'), get('/work_type/')],
+    outputSchema: HOURS_SUMMARY_OUTPUT,
   },
   {
     name: 'list_customers',
@@ -462,6 +483,17 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     self: true,
   },
   {
+    name: 'my_hours_summary',
+    title: 'My hours summary',
+    description:
+      'Your own registered hours in a period (default this week), summed: in total, on cases, absence and per day. Only work types counted in hours.',
+    riskLevel: 'read',
+    summary: 'Your Intempus hours summary.',
+    upstream: [get('/employee/'), get('/work_report/'), get('/work_type/')],
+    self: true,
+    outputSchema: HOURS_SUMMARY_OUTPUT,
+  },
+  {
     name: 'register_time',
     title: 'Register my time',
     description:
@@ -630,6 +662,7 @@ function definition(tool: (typeof GATEWAY_TOOLS)[number]): GatewayToolDefinition
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(registered.inputSchema),
+    ...(tool.outputSchema ? { outputSchema: structuredClone(tool.outputSchema) } : {}),
   };
 }
 
@@ -653,6 +686,11 @@ export const intempusToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreez
 
 /** The MCP server names of the gateway tools. */
 const GATEWAY_TOOL_NAMES: readonly string[] = GATEWAY_TOOLS.map(tool => registeredName(tool.name));
+
+/** The tools with a fixed form, by registered name, with the form to check each final answer against. */
+const FIXED_FORMS: ReadonlyMap<string, z.ZodType> = new Map(
+  GATEWAY_TOOLS.filter(tool => tool.outputSchema).map(tool => [registeredName(tool.name), z.fromJSONSchema(tool.outputSchema as never)]),
+);
 const SUMMARIES: ReadonlyMap<string, string> = new Map(GATEWAY_TOOLS.map(tool => [registeredName(tool.name), tool.summary]));
 const GATEWAY_NAMES: ReadonlyMap<string, string> = new Map(GATEWAY_TOOLS.map(tool => [registeredName(tool.name), tool.name]));
 
@@ -878,9 +916,17 @@ function buildIntempusGateway(options: IntempusGatewayOptions, apiKey: string, r
       }
 
       const result = await tool.handler(parsed.data as Record<string, unknown>);
-      return await normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Intempus gateway result.', data =>
+      const normalized = await normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Intempus gateway result.', data =>
         protectPersonalData(name, data),
       );
+      // A fixed form is checked on the final answer, after redaction: redaction can turn a number into its marker,
+      // and an answer out of its form is not passed on as a success.
+      const form = FIXED_FORMS.get(name);
+      if (form && !normalized.isError && !form.safeParse(normalized.structuredContent).success) {
+        await writeAuditEvent({ tool: name, action: 'rejected', reason: 'answer out of its fixed form' });
+        return errorResult(GATEWAY_FAILED_TEXT);
+      }
+      return normalized;
     } catch (error) {
       // Not made as the person: our fixed text and the refusal, never the address.
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);

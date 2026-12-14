@@ -53,6 +53,7 @@ import {
   type ReferenceKind,
   type TimeTarget,
 } from '../intempus/resources.js';
+import { HOURS_SUMMARY_OUTPUT, hoursSummary } from '../intempus/hours.js';
 import { ApproverScope } from '../intempus/scope.js';
 import { onceInToolCall, withToolCall } from '../intempus/tool-call.js';
 
@@ -75,6 +76,16 @@ const timeSchema = z.string().trim().regex(/^\d{1,2}:\d{2}(:\d{2})?$/, 'HH:MM');
 const idSchema = z.number().int().positive();
 const levelSchema = z.enum(['second_approver', 'final_approver']);
 const periodShape = { from: dateSchema.optional(), to: dateSchema.optional() };
+/**
+ * The fixed form of the hours summaries, as the gateway advertises it (HOURS_SUMMARY_OUTPUT): the MCP server lists it
+ * as the tool's outputSchema, and the SDK checks every successful answer's structuredContent against it.
+ */
+const hoursSummaryOutput = z.fromJSONSchema(HOURS_SUMMARY_OUTPUT as never);
+const summaryPeriodShape = {
+  fromDate: dateSchema.optional().describe('First day (YYYY-MM-DD). Default: Monday this week, or 6 days before toDate.'),
+  toDate: dateSchema.optional().describe('Last day (YYYY-MM-DD). Default: Sunday this week, or 6 days after fromDate. At most 366 days in all.'),
+  caseId: idSchema.optional().describe('Only hours on this case (id from intempus_list_cases).'),
+};
 
 const timeFields = {
   date: dateSchema.describe('Work date (start date).'),
@@ -253,6 +264,23 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
       audited('intempus_list_my_work_reports', input, async () => {
         const me = await self();
         return jsonResult(await listWorkReports(client, { ...input, employeeIds: [me.employeeId] }));
+      }),
+  );
+
+  register(
+    'intempus_my_hours_summary',
+    {
+      title: 'My Hours Summary (Intempus)',
+      description:
+        'Your own registered hours in a period (default this week), summed: in total, on cases, absence, and per day.',
+      inputSchema: summaryPeriodShape,
+      outputSchema: hoursSummaryOutput,
+      annotations: READ_TOOL_ANNOTATIONS,
+    },
+    async input =>
+      audited('intempus_my_hours_summary', input, async () => {
+        const me = await self();
+        return structuredResult(await hoursSummary(client, { ...input, employeeIds: [me.employeeId], limit: 1 }));
       }),
   );
 
@@ -741,6 +769,23 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
       annotations: READ_TOOL_ANNOTATIONS,
     },
     async input => audited('intempus_list_work_reports', input, async () => jsonResult(await listWorkReports(client, input))),
+  );
+
+  register(
+    'intempus_hours_summary',
+    {
+      title: 'Hours Summary (Intempus, admin)',
+      description:
+        'Registered hours of everyone (or of some employees, or on one case) in a period (default this week), summed: in total, per employee with the most hours first, and per day.',
+      inputSchema: {
+        ...summaryPeriodShape,
+        employeeIds: z.array(idSchema).min(1).max(500).optional().describe('Only these employees (ids from intempus_list_employees).'),
+        limit: z.number().int().min(1).max(500).optional().describe('Most employees in byEmployee (default 20). The totals cover everyone.'),
+      },
+      outputSchema: hoursSummaryOutput,
+      annotations: READ_TOOL_ANNOTATIONS,
+    },
+    async input => audited('intempus_hours_summary', input, async () => structuredResult(await hoursSummary(client, input))),
   );
 
   register(
@@ -1318,6 +1363,14 @@ function auditTarget(input: unknown): unknown {
     to: value.to,
     query: value.query,
   };
+}
+
+/**
+ * An answer in a fixed form: the data as structuredContent, and the same JSON in the text block for clients that read
+ * text (and for the gateway, which reads the text).
+ */
+function structuredResult(data: object) {
+  return { ...jsonResult(data), structuredContent: JSON.parse(JSON.stringify(data)) as Record<string, unknown> };
 }
 
 function jsonResult(data: unknown) {
