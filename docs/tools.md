@@ -7,7 +7,7 @@ Which tools each role gets, what Intempus' public API does not allow, and the In
 One server, one endpoint. Every user holds one or more **roles**, and the tools they see are the union of those roles. With `INTEMPUS_PROFILE=roles` the roles arrive per request in `X-MCP-Roles`. The gateway derives that header from the user's groups in its identity provider, and it is honored only together with `INTEMPUS_TRUST_FORWARDED_USER=true`; a user with no role gets 403. A fixed role or list (e.g. `INTEMPUS_PROFILE=employee` or `employee,approver`) gives every request the same roles, which is useful for stdio.
 
 - **`employee`** — self-service for full- and part-time employees, hard-scoped to the requesting user:
-  - `intempus_get_my_profile`, `intempus_list_my_work_reports`
+  - `intempus_get_my_profile`, `intempus_list_my_work_reports`, `intempus_my_hours_summary`
   - `intempus_register_time`
   - `intempus_update_my_work_report` / `intempus_delete_my_work_report`, only while the report is neither approved nor locked
   - `intempus_get_my_balances`, `intempus_get_my_planning`
@@ -20,7 +20,7 @@ One server, one endpoint. Every user holds one or more **roles**, and the tools 
 - **`admin`** — company-wide:
   - employees (`intempus_manage_employee` create/update/offboard), contracts, login access
   - approvers and responsibilities, which is what scopes the approver role
-  - time for anyone, cases, customers, balances, schedules, planned work, reference data
+  - time for anyone (also summed: `intempus_hours_summary`), cases, customers, balances, schedules, planned work, reference data
   - allowlisted generic reads (`intempus_get_resource`)
   - the two-step `intempus_prepare_admin_change` → `intempus_commit_prepared_operation` for deletes and period locks (contract `locked_date`)
 

@@ -63,6 +63,7 @@ The company-wide tools run as the admin role and ignore `actAs`:
 | `get_employee` | read | on | no | `GET /employee/{id}/`, `GET /userprofile/` |
 | `list_responsibilities` | read | on | no | `GET /responsible/`, `GET /responsible_for_{employee,department,case}/`, `GET /employee/` |
 | `list_work_reports` | read | on | no | `GET /work_report/`, `GET /work_type/` |
+| `hours_summary` | read | on | no | `GET /work_report/`, `GET /work_type/` |
 | `list_customers` | read | on | no | `GET /customer/` |
 | `list_balances` | read | on | no | `GET /balance/` |
 | `get_employee_balances` | read | on | no | `GET /employee/`, `GET /balance/`, `GET /explored_employee_balance/` |
@@ -88,6 +89,7 @@ on that person's own Intempus employee:
 |---|---|---|---|
 | `get_my_profile` | read | on | `GET /employee/`, `GET /employee/{id}/` |
 | `list_my_work_reports` | read | on | `GET /employee/`, `GET /work_report/`, `GET /work_type/` |
+| `my_hours_summary` | read | on | `GET /employee/`, `GET /work_report/`, `GET /work_type/` |
 | `register_time` | write | off | `GET /employee/`, `GET /employee/{id}/`, `GET /work_type/{id}/`, `GET /work_type/`, `GET /case/{id}/`, `POST /work_report/` |
 | `update_my_work_report` | write | off | `GET /employee/`, `GET /work_report/{id}/`, `GET /work_type/{id}/`, `GET /work_type/`, `GET /case/{id}/`, `PATCH /work_report/{id}/` |
 | `delete_my_work_report` | write | off | `GET /employee/`, `GET /work_report/{id}/`, `GET /employee/{id}/`, `DELETE /work_report/{id}/`, `GET /work_type/` |

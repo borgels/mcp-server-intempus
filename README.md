@@ -27,6 +27,11 @@ Uses `intempus_get_my_balances`.
 
 Uses `intempus_list_team_work_reports`.
 
+**"How many hours did we register this week, and who has the most?"**
+> 412.5 hours by 14 employees, 368 of them on cases and 22.5 absence. Most: Maria Holm 41.0, Jonas Berg 39.5 and Ali Demir 38.0. Wednesday was the biggest day.
+
+Uses `intempus_hours_summary` (`intempus_my_hours_summary` for your own hours).
+
 **"Where am I planned next week?"**
 > Monday to Wednesday on 2041 - Harbour Lofts, Thursday and Friday on 2057 - School Extension B.
 

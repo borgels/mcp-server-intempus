@@ -103,6 +103,7 @@ const COMMON_TOOLS = [
 const SELF_TOOLS = [
   'intempus_get_my_profile',
   'intempus_list_my_work_reports',
+  'intempus_my_hours_summary',
   'intempus_register_time',
   'intempus_update_my_work_report',
   'intempus_delete_my_work_report',
@@ -126,6 +127,7 @@ const ADMIN_ONLY_TOOLS = [
   'intempus_list_responsibilities',
   'intempus_manage_responsibility',
   'intempus_list_work_reports',
+  'intempus_hours_summary',
   'intempus_manage_work_report',
   'intempus_manage_case',
   'intempus_list_customers',

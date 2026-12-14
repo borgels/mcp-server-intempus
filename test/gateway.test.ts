@@ -61,6 +61,7 @@ const EXPECTED_TOOLS: Array<[string, 'read' | 'write', boolean]> = [
   ['get_employee', 'read', false],
   ['list_responsibilities', 'read', false],
   ['list_work_reports', 'read', false],
+  ['hours_summary', 'read', false],
   ['list_customers', 'read', false],
   ['list_balances', 'read', false],
   ['get_employee_balances', 'read', false],
@@ -78,6 +79,7 @@ const EXPECTED_TOOLS: Array<[string, 'read' | 'write', boolean]> = [
   ['manage_responsibility', 'write', false],
   ['get_my_profile', 'read', false],
   ['list_my_work_reports', 'read', false],
+  ['my_hours_summary', 'read', false],
   ['register_time', 'write', false],
   ['update_my_work_report', 'write', false],
   ['delete_my_work_report', 'write', false],
@@ -86,7 +88,7 @@ const EXPECTED_TOOLS: Array<[string, 'read' | 'write', boolean]> = [
 ];
 
 /** The self tools: they act on the employee of the person in actAs only. */
-const SELF_TOOLS = ['get_my_profile', 'list_my_work_reports', 'register_time', 'update_my_work_report', 'delete_my_work_report', 'get_my_balances', 'get_my_planning'];
+const SELF_TOOLS = ['get_my_profile', 'list_my_work_reports', 'my_hours_summary', 'register_time', 'update_my_work_report', 'delete_my_work_report', 'get_my_balances', 'get_my_planning'];
 
 /** Bo (employee 2): username bo123, work email Bo@Example.com, a private address that must never match. */
 const BO = { actAs: { email: 'bo@example.com' } };
@@ -158,6 +160,7 @@ const SAMPLE_INPUTS: Record<string, Array<Record<string, unknown>>> = {
   get_employee: [{ employeeId: 2 }],
   list_responsibilities: [{}],
   list_work_reports: [{ from: '2026-09-01', to: '2026-09-30', employeeIds: [2] }],
+  hours_summary: [{}, { fromDate: '2026-09-01', toDate: '2026-09-30', employeeIds: [2], caseId: 60, limit: 5 }],
   list_customers: [{}],
   list_balances: [{}],
   get_employee_balances: [{}, { employeeIds: [2], to: '2026-09-30' }],
@@ -218,6 +221,7 @@ const SAMPLE_INPUTS: Record<string, Array<Record<string, unknown>>> = {
   ],
   get_my_profile: [{}],
   list_my_work_reports: [{ from: '2026-09-01', to: '2026-09-30' }],
+  my_hours_summary: [{}, { fromDate: '2026-09-21', toDate: '2026-09-30' }],
   register_time: [{ date: '2026-09-29', workTypeId: 50, caseId: 60, hours: 2 }],
   update_my_work_report: [{ workReportId: 900, hours: 6 }],
   delete_my_work_report: [{ workReportId: 900 }],

@@ -1,0 +1,193 @@
+import { idFromUri, type IntempusClient, type IntempusObject, type QueryValue } from './client.js';
+import { addDays, today } from './format.js';
+import { IntempusToolError } from '../errors.js';
+
+/**
+ * Registered hours in a period, summed: in total, per employee and per day. One answer to "how many hours did we
+ * (or I) register this week", read from Intempus on every call and never kept.
+ *
+ * - Only registrations whose work type counts in hours are summed. Intempus gives each registration the unit of its
+ *   work type (`work_type_unit`, "Timer", "Dage", "km" …); a registration without a unit counts as hours, as time is
+ *   Intempus' default. Registrations in another unit (days, kilometres, pieces) are counted in
+ *   `otherUnitRegistrations` and left out of the sums.
+ * - A registration counts on its start date, also one that spans several days.
+ * - `absenceHours`: the hours on absence work types (holiday, time off, sickness …: the work type's
+ *   `vacation_or_leave`), part of `hours`. Never the reason or the work type's name.
+ * - `caseHours`: the hours registered on a case, part of `hours`.
+ * - Intempus has no billable mark on a registration, so `billableHours` and `nonBillableHours` are null.
+ * - `complete` is false when not every registration in the period could be read (more than MAX_REGISTRATIONS); the
+ *   sums then cover the ones read.
+ */
+
+/** The most registrations one summary reads (20 pages of 1000, well inside the rate limit of 500 requests a minute). */
+export const MAX_REGISTRATIONS = 20_000;
+/** The longest period a summary covers, in days. */
+export const MAX_PERIOD_DAYS = 366;
+/** A day-by-day list is given for a period of at most this many days. */
+export const MAX_BY_DAY = 31;
+
+export interface HoursSummaryQuery {
+  fromDate?: string;
+  toDate?: string;
+  employeeIds?: number[];
+  caseId?: number;
+  limit?: number;
+}
+
+interface EmployeeHours {
+  employeeId: string;
+  name: string | null;
+  hours: number;
+  billableHours: null;
+  absenceHours: number;
+  caseHours: number;
+  registrations: number;
+}
+
+/** Units that mean hours, lowercased; an empty unit counts as hours too. */
+const HOUR_UNITS: ReadonlySet<string> = new Set(['timer', 'time', 't', 'tim', 'tid', 'hours', 'hour', 'hrs', 'hr', 'h']);
+
+export function isHourUnit(unit: unknown): boolean {
+  if (unit === null || unit === undefined) return true;
+  if (typeof unit !== 'string') return false;
+  const key = unit.trim().toLowerCase().replace(/\.$/, '');
+  return key === '' || HOUR_UNITS.has(key);
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+/** Monday of the week of `date` (YYYY-MM-DD). */
+export function mondayOf(date: string): string {
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return addDays(date, -((day + 6) % 7));
+}
+
+/** Days from `from` to `to`, both included. */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000) + 1;
+}
+
+function isRealDate(value: string): boolean {
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * The period of a summary: without dates this week (Monday to Sunday, in Denmark); with one date, the seven days
+ * from it or up to it; with both, those.
+ */
+export function summaryPeriod(fromDate: string | undefined, toDate: string | undefined): { fromDate: string; toDate: string } {
+  for (const date of [fromDate, toDate]) {
+    if (date !== undefined && !isRealDate(date)) throw new IntempusToolError('Refused: a date in the period is not a real date. Nothing was sent.');
+  }
+  const monday = mondayOf(today());
+  const from = fromDate ?? (toDate !== undefined ? addDays(toDate, -6) : monday);
+  const to = toDate ?? (fromDate !== undefined ? addDays(fromDate, 6) : addDays(monday, 6));
+  if (to < from) throw new IntempusToolError('Refused: toDate is before fromDate. Nothing was sent.');
+  if (daysBetween(from, to) > MAX_PERIOD_DAYS) {
+    throw new IntempusToolError(`Refused: the period is longer than ${MAX_PERIOD_DAYS} days. Nothing was sent.`);
+  }
+  return { fromDate: from, toDate: to };
+}
+
+function amountOf(row: IntempusObject): number {
+  const value = Number(row.amount);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function startDateOf(row: IntempusObject): string | undefined {
+  const value = row.start_date;
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
+}
+
+function employeeIdOf(row: IntempusObject): string | undefined {
+  const id = idFromUri(row.employee) ?? (row.employee_id !== undefined && row.employee_id !== null ? Number(row.employee_id) : undefined);
+  return id !== undefined && Number.isFinite(id) ? String(id) : undefined;
+}
+
+export async function hoursSummary(client: IntempusClient, input: HoursSummaryQuery) {
+  const period = summaryPeriod(input.fromDate, input.toDate);
+  const limit = input.limit ?? 20;
+  const query: Record<string, QueryValue> = {
+    start_date__gte: period.fromDate,
+    start_date__lte: period.toDate,
+    case: input.caseId,
+  };
+  if (input.employeeIds) query.employee__in = input.employeeIds;
+
+  const [reports, workTypes] = await Promise.all([
+    input.employeeIds && input.employeeIds.length === 0
+      ? Promise.resolve({ items: [] as IntempusObject[], truncated: false })
+      : client.listAll('work_report/', query, MAX_REGISTRATIONS),
+    client.listAll('work_type/', {}, 10_000),
+  ]);
+  const absence = new Set(workTypes.items.filter(row => row.vacation_or_leave === true).map(row => Number(row.id)));
+
+  const days = daysBetween(period.fromDate, period.toDate);
+  const byDay: Map<string, number> | undefined =
+    days <= MAX_BY_DAY ? new Map(Array.from({ length: days }, (_, index) => [addDays(period.fromDate, index), 0])) : undefined;
+  const people = new Map<string, EmployeeHours>();
+  let hours = 0;
+  let absenceHours = 0;
+  let caseHours = 0;
+  let registrations = 0;
+  let otherUnitRegistrations = 0;
+
+  for (const row of reports.items) {
+    if (!isHourUnit(row.work_type_unit)) {
+      otherUnitRegistrations += 1;
+      continue;
+    }
+    const amount = amountOf(row);
+    const workType = idFromUri(row.worktype) ?? (row.worktype_id !== undefined ? Number(row.worktype_id) : undefined);
+    const isAbsence = workType !== undefined && absence.has(workType);
+    const onCase = Boolean(row.case);
+    registrations += 1;
+    hours += amount;
+    if (isAbsence) absenceHours += amount;
+    if (onCase) caseHours += amount;
+    const date = startDateOf(row);
+    if (byDay && date !== undefined && byDay.has(date)) byDay.set(date, byDay.get(date)! + amount);
+    const employeeId = employeeIdOf(row);
+    if (employeeId !== undefined) {
+      const person =
+        people.get(employeeId) ??
+        ({
+          employeeId,
+          name: typeof row.employee_name === 'string' && row.employee_name.trim() !== '' ? row.employee_name.trim() : null,
+          hours: 0,
+          billableHours: null,
+          absenceHours: 0,
+          caseHours: 0,
+          registrations: 0,
+        } satisfies EmployeeHours);
+      person.hours += amount;
+      if (isAbsence) person.absenceHours += amount;
+      if (onCase) person.caseHours += amount;
+      person.registrations += 1;
+      people.set(employeeId, person);
+    }
+  }
+
+  const ranked = [...people.values()]
+    .map(person => ({ ...person, hours: round2(person.hours), absenceHours: round2(person.absenceHours), caseHours: round2(person.caseHours) }))
+    .sort((a, b) => b.hours - a.hours || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'da') || a.employeeId.localeCompare(b.employeeId));
+
+  return {
+    period,
+    asOf: today(),
+    complete: !reports.truncated,
+    totals: {
+      hours: round2(hours),
+      billableHours: null,
+      nonBillableHours: null,
+      absenceHours: round2(absenceHours),
+      caseHours: round2(caseHours),
+      registrations,
+      employees: people.size,
+      otherUnitRegistrations,
+    },
+    byEmployee: ranked.slice(0, limit),
+    byDay: byDay ? [...byDay.entries()].map(([date, value]) => ({ date, hours: round2(value) })) : null,
+  };
+}

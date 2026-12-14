@@ -100,6 +100,16 @@ export const INTEMPUS_CAPABILITIES: IntempusCapability[] = [
     keywords: ['mine timer', 'registreringer', 'tidsregistrering', 'timesedler', 'work reports', 'timesheet'],
   },
   {
+    id: 'intempus_my_hours_summary',
+    title: 'My Hours Summary (Intempus)',
+    description: 'Your own registered hours in a period, summed: in total, on cases, absence, and per day.',
+    risk: 'read',
+    examples: [{}, { fromDate: '2026-09-01', toDate: '2026-09-30' }],
+    identifierFormats: [DATE],
+    safetyNotes: [SELF_NOTE, 'Default period is this week (Monday to Sunday).'],
+    keywords: ['mine timer', 'timer i alt', 'denne uge', 'opsummering', 'hours summary', 'total hours'],
+  },
+  {
     id: 'intempus_register_time',
     title: 'Register Time (Intempus)',
     description: 'Register time for yourself: a work type, optional case, a date and either start/end time or hours.',
@@ -277,6 +287,16 @@ export const INTEMPUS_CAPABILITIES: IntempusCapability[] = [
     identifierFormats: [DATE],
     safetyNotes: [ADMIN_NOTE],
     keywords: ['timer', 'registreringer', 'work reports', 'sagstimer', 'rapport'],
+  },
+  {
+    id: 'intempus_hours_summary',
+    title: 'Hours Summary (Intempus, admin)',
+    description: 'Registered hours of everyone, some employees or one case in a period, summed in total, per employee and per day.',
+    risk: 'read',
+    examples: [{}, { fromDate: '2026-09-01', toDate: '2026-09-30', caseId: 2001 }],
+    identifierFormats: [DATE],
+    safetyNotes: [ADMIN_NOTE, 'Default period is this week (Monday to Sunday).'],
+    keywords: ['timer i alt', 'timeforbrug', 'hvem har flest timer', 'ugens timer', 'sagstimer', 'opsummering', 'hours summary'],
   },
   {
     id: 'intempus_manage_work_report',
