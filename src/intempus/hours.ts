@@ -129,27 +129,37 @@ export function isHourUnit(unit: unknown): boolean {
 
 /** Hours are added up exactly, as whole billionths of an hour, and only the sums are rounded. */
 const NANO = 1_000_000_000n;
-const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?$/;
+const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,4}))?$/;
 
 /**
- * An amount as whole billionths of an hour, read from its decimal text ("7.333333", "1.005"); a number is read as
- * the decimal it prints as. Beyond nine decimals it is rounded half away from zero. Anything else is 0.
+ * An amount as whole billionths of an hour, read exactly from its decimal text ("7.333333", "1.005", "1.5e-9"); a
+ * number is read as the decimal it prints as. Beyond nine decimals it is rounded half away from zero. Anything else,
+ * and an amount of 10^21 hours or more, is 0.
  */
 export function toNano(value: unknown): bigint {
-  let text = typeof value === 'string' ? value.trim() : typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
-  let match = DECIMAL.exec(text);
-  if (!match || (match[2] === '' && (match[3] ?? '') === '')) {
-    // Exponent form ("1e-7", "2.5E3"): through the number, at nine decimals.
-    const number = Number(text);
-    if (text === '' || !Number.isFinite(number) || Math.abs(number) >= 1e21) return 0n;
-    text = number.toFixed(9);
-    match = DECIMAL.exec(text);
-    if (!match) return 0n;
+  const text = typeof value === 'string' ? value.trim() : typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+  const match = DECIMAL.exec(text);
+  if (!match) return 0n;
+  const [, sign, whole = '', fraction = '', exponent = '0'] = match;
+  if (whole === '' && fraction === '') return 0n;
+  // The decimal point moved by the exponent, on the digits as written.
+  const digits = `${whole}${fraction}`;
+  const point = whole.length + Number(exponent);
+  let integer: string;
+  let decimals: string;
+  if (point <= 0) {
+    integer = '0';
+    decimals = `${'0'.repeat(Math.min(-point, 11))}${digits}`;
+  } else if (point >= digits.length) {
+    integer = `${digits}${'0'.repeat(Math.min(point - digits.length, 22))}`;
+    decimals = '';
+  } else {
+    integer = digits.slice(0, point);
+    decimals = digits.slice(point);
   }
-  const [, sign, whole = '', fraction = ''] = match;
-  const digits = `${whole || '0'}${fraction.padEnd(10, '0').slice(0, 10)}`;
+  if (integer.replace(/^0+/, '').length > 21) return 0n;
   // Ten decimals read, the tenth decides the rounding of the ninth.
-  const tenths = BigInt(digits);
+  const tenths = BigInt(`${integer || '0'}${decimals.padEnd(10, '0').slice(0, 10)}`);
   const nano = (tenths + 5n) / 10n;
   return sign === '-' ? -nano : nano;
 }

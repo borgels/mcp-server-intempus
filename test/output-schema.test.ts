@@ -292,7 +292,15 @@ describe('rounding', () => {
     expect(nanoToHours(toNano('-1.005'))).toBe(-1.01);
     expect(nanoToHours(toNano('2.5E1'))).toBe(25);
     expect(nanoToHours(toNano(8))).toBe(8);
-    for (const bad of ['', 'abc', '.', '-', null, undefined, Number.NaN, {}]) expect(toNano(bad)).toBe(0n);
+    // Exponent form is read on its decimal digits, not through a binary number.
+    expect(toNano('1.5e-9')).toBe(2n);
+    expect(toNano('-1.5e-9')).toBe(-2n);
+    expect(toNano('0.0000000015')).toBe(2n);
+    expect(toNano(1.5e-9)).toBe(2n);
+    expect(toNano('2.5E+1')).toBe(25_000_000_000n);
+    expect(toNano('1e21')).toBe(0n);
+    expect(nanoToHours(toNano('0.005000001') + toNano('-1.5e-9'))).toBe(0);
+    for (const bad of ['', 'abc', '.', '-', 'e5', '1e', null, undefined, Number.NaN, {}]) expect(toNano(bad)).toBe(0n);
   });
 
   it('sums 3,000 registrations of 23.999995 hours to 71,999.99 in the answer', async () => {
