@@ -129,7 +129,7 @@ export function isHourUnit(unit: unknown): boolean {
 
 /** Hours are added up exactly, as whole billionths of an hour, and only the sums are rounded. */
 const NANO = 1_000_000_000n;
-const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,4}))?$/;
+const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 
 /**
  * An amount as whole billionths of an hour, read exactly from its decimal text ("7.333333", "1.005", "1.5e-9"); a

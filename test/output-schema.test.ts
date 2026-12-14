@@ -299,6 +299,13 @@ describe('rounding', () => {
     expect(toNano(1.5e-9)).toBe(2n);
     expect(toNano('2.5E+1')).toBe(25_000_000_000n);
     expect(toNano('1e21')).toBe(0n);
+    // The exponent by its value, also with leading zeros or many digits.
+    expect(toNano('1e00001')).toBe(10_000_000_000n);
+    expect(toNano('1.5e-00009')).toBe(2n);
+    expect(toNano('-1.5e-00009')).toBe(-2n);
+    expect(toNano(`1e-${'9'.repeat(400)}`)).toBe(0n);
+    expect(toNano(`1e${'9'.repeat(400)}`)).toBe(0n);
+    expect(toNano(`0e${'9'.repeat(400)}`)).toBe(0n);
     expect(nanoToHours(toNano('0.005000001') + toNano('-1.5e-9'))).toBe(0);
     for (const bad of ['', 'abc', '.', '-', 'e5', '1e', null, undefined, Number.NaN, {}]) expect(toNano(bad)).toBe(0n);
   });
