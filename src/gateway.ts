@@ -19,6 +19,7 @@ import {
 import { DEFAULT_BASE_URL, DEFAULT_TIMEOUT_MS, IntempusClient } from './intempus/client.js';
 import { REDACTION_MARKER, SecretRedactor } from './secret-redactor.js';
 import { registerIntempusTools } from './tools/intempus.js';
+import { HOURS_SUMMARY_OUTPUT } from './intempus/hours.js';
 import {
   ABSENCE_VIEW_TOOLS,
   maskAbsenceViews,
@@ -185,75 +186,6 @@ export interface IntempusGatewayOptions {
   policy?: InstancePolicy;
 }
 
-/*
- * The fixed form of the hours summaries (outputSchema): hours are numbers rounded to two decimals, dates YYYY-MM-DD,
- * ids strings, and a value Intempus does not give is null. Checked against the answers in test/output-schema.test.ts.
- */
-const OUTPUT_DATE = String.raw`^\d{4}-\d{2}-\d{2}$`;
-const outputDate = { type: 'string', pattern: OUTPUT_DATE } satisfies GatewayJsonObject;
-const outputHours = { type: 'number', description: 'Hours, rounded to two decimals.' } satisfies GatewayJsonObject;
-const nullHours = { type: ['number', 'null'], description: 'Null: Intempus has no billable mark on a registration.' } satisfies GatewayJsonObject;
-const count = { type: 'integer', minimum: 0 } satisfies GatewayJsonObject;
-
-const hoursSummaryOutput = {
-  type: 'object',
-  properties: {
-    period: {
-      type: 'object',
-      properties: { fromDate: outputDate, toDate: outputDate },
-      required: ['fromDate', 'toDate'],
-      additionalProperties: false,
-    },
-    asOf: { ...outputDate, description: "Today's date in Denmark." },
-    complete: { type: 'boolean', description: 'False when not every registration in the period could be read; the sums then cover the ones read.' },
-    totals: {
-      type: 'object',
-      properties: {
-        hours: { ...outputHours, description: 'All hours registered in the period, on work types counted in hours, absence included.' },
-        billableHours: nullHours,
-        nonBillableHours: nullHours,
-        absenceHours: { ...outputHours, description: 'The part of hours on absence work types (holiday, time off, sickness …).' },
-        caseHours: { ...outputHours, description: 'The part of hours registered on a case.' },
-        registrations: { ...count, description: 'Registrations counted in hours.' },
-        employees: { ...count, description: 'Employees with at least one of them.' },
-        otherUnitRegistrations: { ...count, description: 'Registrations in another unit (days, kilometres …), left out of the sums.' },
-      },
-      required: ['hours', 'billableHours', 'nonBillableHours', 'absenceHours', 'caseHours', 'registrations', 'employees', 'otherUnitRegistrations'],
-      additionalProperties: false,
-    },
-    byEmployee: {
-      type: 'array',
-      description: 'Most hours first, at most limit employees.',
-      items: {
-        type: 'object',
-        properties: {
-          employeeId: { type: 'string' },
-          name: { type: ['string', 'null'] },
-          hours: outputHours,
-          billableHours: nullHours,
-          absenceHours: outputHours,
-          caseHours: outputHours,
-          registrations: count,
-        },
-        required: ['employeeId', 'name', 'hours', 'billableHours', 'absenceHours', 'caseHours', 'registrations'],
-        additionalProperties: false,
-      },
-    },
-    byDay: {
-      type: ['array', 'null'],
-      description: 'One entry per day of the period, days without hours included; null for a period of more than 31 days.',
-      items: {
-        type: 'object',
-        properties: { date: outputDate, hours: outputHours },
-        required: ['date', 'hours'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['period', 'asOf', 'complete', 'totals', 'byEmployee', 'byDay'],
-  additionalProperties: false,
-} satisfies GatewayJsonObject;
-
 /** The only host the key is sent to. */
 const INTEMPUS_HOST = 'intempus.dk';
 
@@ -372,7 +304,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     riskLevel: 'read',
     summary: 'Intempus hours summary.',
     upstream: [get('/work_report/'), get('/work_type/')],
-    outputSchema: hoursSummaryOutput,
+    outputSchema: HOURS_SUMMARY_OUTPUT,
   },
   {
     name: 'list_customers',
@@ -559,7 +491,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     summary: 'Your Intempus hours summary.',
     upstream: [get('/employee/'), get('/work_report/'), get('/work_type/')],
     self: true,
-    outputSchema: hoursSummaryOutput,
+    outputSchema: HOURS_SUMMARY_OUTPUT,
   },
   {
     name: 'register_time',

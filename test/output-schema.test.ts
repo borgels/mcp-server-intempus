@@ -1,8 +1,11 @@
 // Answers in a fixed form (outputSchema): the hours summaries declare the form, and every answer they give fits it.
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIntempusGateway, intempusGatewayTools, intempusToolCatalog, type GatewayJsonObject, type GatewayToolResult } from '../src/gateway.js';
-import { round2 } from '../src/intempus/hours.js';
+import { HOURS_SUMMARY_OUTPUT, round2 } from '../src/intempus/hours.js';
+import { createServer } from '../src/server.js';
 import { FakeIntempus, jsonResponse, seed, uri } from './fake-intempus.js';
 
 const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU'; // gitleaks:allow (test value, not a credential)
@@ -10,7 +13,10 @@ const USER = 'Api@Example.com';
 const BO = { actAs: { email: 'bo@example.com' } };
 const FORMED = ['hours_summary', 'my_hours_summary'];
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 function formOf(name: string): GatewayJsonObject {
   const schema = intempusGatewayTools.find(tool => tool.name === name)?.outputSchema;
@@ -203,6 +209,47 @@ describe('my_hours_summary', () => {
     expect(extra.isError).toBe(true);
     const nobody = await gateway(world()).callTool('my_hours_summary', {});
     expect(nobody.actAsRefused).toBe('invalid');
+  });
+});
+
+/** The MCP server as over stdio or HTTP, reached by a real MCP client in memory. */
+async function mcpServer(fake: FakeIntempus, profile: string, onBehalfOf?: string) {
+  for (const name of ['INTEMPUS_AUDIT_LOG', 'INTEMPUS_IDENTITY_MAP', 'INTEMPUS_IDENTITY_MAP_PATH', 'INTEMPUS_APPROVER_UNASSIGNED_SCOPE']) vi.stubEnv(name, '');
+  vi.stubEnv('INTEMPUS_PROFILE', profile);
+  const server = createServer({ client: fake.client(), onBehalfOf });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const mcp = new Client({ name: 'test', version: '0.0.0' });
+  await Promise.all([server.connect(serverTransport), mcp.connect(clientTransport)]);
+  return mcp;
+}
+
+describe('the MCP server', () => {
+  it('lists the form on the hours summaries only and answers with structuredContent in it', async () => {
+    const mcp = await mcpServer(world(), 'admin');
+    const { tools } = await mcp.listTools();
+    expect(tools.filter(tool => tool.outputSchema).map(tool => tool.name)).toEqual(['intempus_hours_summary']);
+    const listed = tools.find(tool => tool.name === 'intempus_hours_summary')!.outputSchema!;
+    expect(listed.required).toEqual(HOURS_SUMMARY_OUTPUT.required);
+    expect(Object.keys(listed.properties ?? {})).toEqual(Object.keys(HOURS_SUMMARY_OUTPUT.properties));
+    const result = await mcp.callTool({ name: 'intempus_hours_summary', arguments: { fromDate: '2026-09-21', toDate: '2026-09-27' } });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expectFits('hours_summary', result.structuredContent);
+    expect((result.structuredContent as { totals: { hours: number } }).totals.hours).toBe(36.58);
+    // The text holds the same data for clients that read text.
+    expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toEqual(result.structuredContent);
+  });
+
+  it('gives the person’s own summary in the form, and a refusal as an error without structuredContent', async () => {
+    const mcp = await mcpServer(world(), 'employee', 'bo@example.com');
+    const { tools } = await mcp.listTools();
+    expect(tools.find(tool => tool.name === 'intempus_my_hours_summary')?.outputSchema?.type).toBe('object');
+    const result = await mcp.callTool({ name: 'intempus_my_hours_summary', arguments: { fromDate: '2026-09-21', toDate: '2026-09-27' } });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expectFits('my_hours_summary', result.structuredContent);
+    expect((result.structuredContent as { totals: { hours: number } }).totals.hours).toBe(22.33);
+    const refused = await mcp.callTool({ name: 'intempus_my_hours_summary', arguments: { fromDate: '2026-09-27', toDate: '2026-09-21' } });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toBeUndefined();
   });
 });
 

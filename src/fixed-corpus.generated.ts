@@ -85,6 +85,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "./intempus/audit.js",
   "./intempus/call-scope.js",
   "./intempus/client.js",
+  "./intempus/hours.js",
   "./intempus/identity.js",
   "./intempus/policy.js",
   "./key-admission.js",

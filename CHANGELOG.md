@@ -15,10 +15,13 @@
   parts of `hours` on absence work types and on a case; never an absence
   reason or a work type's name. Intempus has no billable mark, so
   `billableHours` is `null`. `complete` is false when more than 20,000
-  registrations were in the period.
-- Gateway: the two tools declare the fixed form of their answer
-  (`outputSchema` in the definitions and the catalog), and every answer fits
-  it (`test/output-schema.test.ts`).
+  registrations were in the period, or when not every work type could be
+  read (absence could then count as work). Hours are rounded half away from
+  zero on the decimal value (1.005 is 1.01).
+- The two tools declare the fixed form of their answer (`outputSchema`) in the
+  gateway's definitions and catalog and on the MCP server (stdio and HTTP),
+  and every successful answer carries its data as `structuredContent` in that
+  form (`test/output-schema.test.ts`, also over an MCP client).
 
 ## 0.6.2
 
