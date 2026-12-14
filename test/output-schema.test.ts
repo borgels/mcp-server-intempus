@@ -2,6 +2,7 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIntempusGateway, intempusGatewayTools, intempusToolCatalog, type GatewayJsonObject, type GatewayToolResult } from '../src/gateway.js';
+import { round2 } from '../src/intempus/hours.js';
 import { FakeIntempus, jsonResponse, seed, uri } from './fake-intempus.js';
 
 const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU'; // gitleaks:allow (test value, not a credential)
@@ -157,6 +158,18 @@ describe('hours_summary', () => {
     expect(answer.totals.registrations).toBe(20_000);
   });
 
+  it('says complete: false when not every work type could be read, since absence could then count as work', async () => {
+    const fake = world();
+    const types = Array.from({ length: 1000 }, (_, index) => ({ id: 1000 + index, name: 'Type', active: true, work_model: uri('work_model', 10) }));
+    fake.failWhen = (method, path) =>
+      method === 'GET' && path === 'work_type/'
+        ? jsonResponse(200, { meta: { limit: 1000, next: 'https://intempus.dk/web/v1/work_type/?after=x', total_count: 50_000 }, objects: types })
+        : undefined;
+    const answer = data(await gateway(fake).callTool('hours_summary', { fromDate: '2026-09-21', toDate: '2026-09-27' }));
+    expectFits('hours_summary', answer);
+    expect(answer.complete).toBe(false);
+  });
+
   it('refuses a period that ends before it starts or is longer than a year, sending nothing', async () => {
     for (const input of <GatewayJsonObject[]>[
       { fromDate: '2026-09-27', toDate: '2026-09-21' },
@@ -190,5 +203,17 @@ describe('my_hours_summary', () => {
     expect(extra.isError).toBe(true);
     const nobody = await gateway(world()).callTool('my_hours_summary', {});
     expect(nobody.actAsRefused).toBe('invalid');
+  });
+});
+
+describe('rounding', () => {
+  it('rounds half away from zero on the decimal value, also after adding up', () => {
+    expect(round2(1.005)).toBe(1.01);
+    expect(round2(10.075)).toBe(10.08);
+    expect(round2(-1.005)).toBe(-1.01);
+    expect(round2(0.1 + 0.2)).toBe(0.3);
+    expect(round2(7.333333 + 7.5)).toBe(14.83);
+    expect(round2(0)).toBe(0);
+    expect(Object.is(round2(-0.001), 0)).toBe(true);
   });
 });

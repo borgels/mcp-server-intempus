@@ -54,7 +54,16 @@ export function isHourUnit(unit: unknown): boolean {
   return key === '' || HOUR_UNITS.has(key);
 }
 
-const round2 = (value: number): number => Math.round(value * 100) / 100;
+/**
+ * Rounded half away from zero to two decimals on the decimal value: the sum is first cut to nine decimals, so the
+ * binary error of adding up (1.0049999…) does not decide the rounding, then rounded as text (1.005 becomes 1.01).
+ */
+export function round2(value: number): number {
+  if (!Number.isFinite(value)) return value;
+  const abs = Math.abs(Number(value.toFixed(9)));
+  const rounded = Number(`${Math.round(Number(`${abs}e2`))}e-2`);
+  return Number.isFinite(rounded) ? Math.sign(value) * rounded + 0 : Math.round(value * 100) / 100;
+}
 
 /** Monday of the week of `date` (YYYY-MM-DD). */
 export function mondayOf(date: string): string {
@@ -176,7 +185,8 @@ export async function hoursSummary(client: IntempusClient, input: HoursSummaryQu
   return {
     period,
     asOf: today(),
-    complete: !reports.truncated,
+    // Without every work type, absence could be counted as work.
+    complete: !reports.truncated && !workTypes.truncated,
     totals: {
       hours: round2(hours),
       billableHours: null,
