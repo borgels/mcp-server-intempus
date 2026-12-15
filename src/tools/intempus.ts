@@ -96,10 +96,10 @@ const sickLeaveOutput = z.fromJSONSchema(SICK_LEAVE_OUTPUT as never);
 const turnoverOutput = z.fromJSONSchema(TURNOVER_OUTPUT as never);
 const tenureOutput = z.fromJSONSchema(TENURE_OUTPUT as never);
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM');
-/** A period of whole calendar months (src/intempus/hr-figures.ts, monthPeriod). */
+/** One calendar month, quarter or year (src/intempus/hr-figures.ts, fixedPeriod). */
 const monthPeriodShape = {
-  fromMonth: monthSchema.optional().describe('First month of the period (YYYY-MM).'),
-  toMonth: monthSchema.optional().describe('Last month of the period (YYYY-MM), a month that has ended.'),
+  fromMonth: monthSchema.optional().describe('First month of the period (YYYY-MM): one month, the first month of a quarter, or January.'),
+  toMonth: monthSchema.optional().describe('Last month of the period (YYYY-MM), that has ended: the same month, the last month of the quarter, or December.'),
 };
 const summaryPeriodShape = {
   fromDate: dateSchema.optional().describe('First day (YYYY-MM-DD). Default: Monday this week, or 6 days before toDate.'),
@@ -838,7 +838,7 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
       title: 'Length of Service by Department (Intempus, admin)',
       description: TENURE_DESCRIPTION,
       inputSchema: {
-        asOfMonth: monthSchema.optional().describe('The reference day is the last day of this month (YYYY-MM, a month that has ended). Default today.'),
+        asOfMonth: monthSchema.optional().describe('The reference day is the last day of this month (YYYY-MM, a month that has ended). Default the last whole month.'),
       },
       outputSchema: tenureOutput,
       annotations: READ_TOOL_ANNOTATIONS,

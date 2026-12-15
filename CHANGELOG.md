@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.1
+
+- HR figures for fixed periods only: `sick_leave_by_group` and `turnover_by_group` take one whole calendar month
+  (`fromMonth` and `toMonth` the same, or only one of them), one calendar quarter (`2026-07` to `2026-09`) or one
+  calendar year (`2026-01` to `2026-12`) that has ended, and refuse any other span with a short message listing the
+  choices. So two answers can no longer be subtracted to give a part of a period. `period` now has `kind` (month,
+  quarter or year). The default for turnover is the last whole calendar year (was the last twelve months).
+- `tenure_by_group` counts on the last day of a month that has ended only; the default is the end of the last whole
+  month (was today).
+- Each line has a neutral `kind` (`department`, `noDepartment`, `other`) and `group` is the department's name or
+  null, in place of the English names "Other departments", "No department" and "Unnamed department".
+- Sickness registered in days is counted: the days are spread evenly over the person's planned working days, and each
+  day counts as that day's norm hours (#65). A unit that is neither hours nor days still gives no figure.
+
 ## 0.8.0
 
 - Three new read tools for HR figures per department, admin only (`intempus_*` on the MCP server, without the prefix
