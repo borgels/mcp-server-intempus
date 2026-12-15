@@ -21,6 +21,14 @@ import { REDACTION_MARKER, SecretRedactor } from './secret-redactor.js';
 import { registerIntempusTools } from './tools/intempus.js';
 import { HOURS_SUMMARY_OUTPUT } from './intempus/hours.js';
 import {
+  SICK_LEAVE_DESCRIPTION,
+  SICK_LEAVE_OUTPUT,
+  TENURE_DESCRIPTION,
+  TENURE_OUTPUT,
+  TURNOVER_DESCRIPTION,
+  TURNOVER_OUTPUT,
+} from './intempus/hr-figures.js';
+import {
   ABSENCE_VIEW_TOOLS,
   maskAbsenceViews,
   maskBalanceNames,
@@ -91,7 +99,7 @@ export interface GatewayToolDefinition {
   inputSchema: GatewayJsonObject;
   /**
    * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, on the tools whose
-   * answer the server composes itself (hours_summary, my_hours_summary). A successful call returns its data as
+   * answer the server composes itself (hours_summary, my_hours_summary and the HR figures *_by_group). A successful call returns its data as
    * `structuredContent` in this form, so a host can list the form and check each answer against it. Absent on the
    * tools that pass Intempus' records on.
    */
@@ -305,6 +313,33 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     summary: 'Intempus hours summary.',
     upstream: [get('/work_report/'), get('/work_type/')],
     outputSchema: HOURS_SUMMARY_OUTPUT,
+  },
+  {
+    name: 'sick_leave_by_group',
+    title: 'Sickness absence by department',
+    description: SICK_LEAVE_DESCRIPTION,
+    riskLevel: 'read',
+    summary: 'Intempus sickness absence by department.',
+    upstream: [get('/work_type/'), get('/employee/'), get('/department/'), get('/planned_work_report/'), get('/work_report/')],
+    outputSchema: SICK_LEAVE_OUTPUT,
+  },
+  {
+    name: 'turnover_by_group',
+    title: 'Staff turnover by department',
+    description: TURNOVER_DESCRIPTION,
+    riskLevel: 'read',
+    summary: 'Intempus staff turnover by department.',
+    upstream: [get('/employee/'), get('/department/')],
+    outputSchema: TURNOVER_OUTPUT,
+  },
+  {
+    name: 'tenure_by_group',
+    title: 'Length of service by department',
+    description: TENURE_DESCRIPTION,
+    riskLevel: 'read',
+    summary: 'Intempus length of service by department.',
+    upstream: [get('/employee/'), get('/department/')],
+    outputSchema: TENURE_OUTPUT,
   },
   {
     name: 'list_customers',

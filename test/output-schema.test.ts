@@ -11,7 +11,7 @@ import { FakeIntempus, jsonResponse, seed, uri } from './fake-intempus.js';
 const KEY = 'Zq7pX2vK9mWb4TnR8yLc3HdJ6fGs1QeU'; // gitleaks:allow (test value, not a credential)
 const USER = 'Api@Example.com';
 const BO = { actAs: { email: 'bo@example.com' } };
-const FORMED = ['hours_summary', 'my_hours_summary'];
+const FORMED = ['hours_summary', 'sick_leave_by_group', 'turnover_by_group', 'tenure_by_group', 'my_hours_summary'];
 
 afterEach(() => {
   vi.useRealTimers();
@@ -73,7 +73,7 @@ const text = (result: GatewayToolResult) => result.content.map(entry => entry.te
 const data = (result: GatewayToolResult) => result.structuredContent as Record<string, any>;
 
 describe('the declared forms', () => {
-  it('are on the hours summaries only, object-rooted, in the definitions and the catalog alike', () => {
+  it('are on the hours summaries and the HR figures only, object-rooted, in the definitions and the catalog alike', () => {
     expect(intempusGatewayTools.filter(tool => tool.outputSchema).map(tool => tool.name)).toEqual(FORMED);
     for (const name of FORMED) {
       expect(formOf(name).type).toBe('object');
@@ -242,10 +242,10 @@ async function mcpServer(fake: FakeIntempus, profile: string, onBehalfOf?: strin
 }
 
 describe('the MCP server', () => {
-  it('lists the form on the hours summaries only and answers with structuredContent in it', async () => {
+  it('lists the form on the hours summaries and the HR figures only and answers with structuredContent in it', async () => {
     const mcp = await mcpServer(world(), 'admin');
     const { tools } = await mcp.listTools();
-    expect(tools.filter(tool => tool.outputSchema).map(tool => tool.name)).toEqual(['intempus_hours_summary']);
+    expect(tools.filter(tool => tool.outputSchema).map(tool => tool.name)).toEqual(['intempus_hours_summary', 'intempus_sick_leave_by_group', 'intempus_turnover_by_group', 'intempus_tenure_by_group']);
     const listed = tools.find(tool => tool.name === 'intempus_hours_summary')!.outputSchema!;
     expect(listed.required).toEqual(HOURS_SUMMARY_OUTPUT.required);
     expect(Object.keys(listed.properties ?? {})).toEqual(Object.keys(HOURS_SUMMARY_OUTPUT.properties));
