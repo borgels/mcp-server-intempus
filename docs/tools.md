@@ -21,10 +21,27 @@ One server, one endpoint. Every user holds one or more **roles**, and the tools 
   - employees (`intempus_manage_employee` create/update/offboard), contracts, login access
   - approvers and responsibilities, which is what scopes the approver role
   - time for anyone (also summed: `intempus_hours_summary`), cases, customers, balances, schedules, planned work, reference data
+  - HR figures per department for groups of at least five: `intempus_sick_leave_by_group`, `intempus_turnover_by_group`, `intempus_tenure_by_group` ([below](#hr-figures))
   - allowlisted generic reads (`intempus_get_resource`)
   - the two-step `intempus_prepare_admin_change` → `intempus_commit_prepared_operation` for deletes and period locks (contract `locked_date`)
 
 Every role gets `intempus_whoami` (shows your roles and linked employee), `intempus_search_capabilities`, `intempus_list_cases` and `intempus_list_work_types`.
+
+## HR figures
+
+Three read tools give one figure each per Intempus department, with one fixed definition. The server reads what it needs on every call, computes the figure and passes on only the groups: never a name, an employee id, a date for one person, a note or an absence reason. Nothing is kept between calls.
+
+| Tool | Definition | Period |
+|---|---|---|
+| `intempus_sick_leave_by_group` | Approved hours on own-sickness work types ÷ planned norm hours (Intempus Planning) × 100 | Whole calendar months, default the last one, at most 12 |
+| `intempus_turnover_by_group` | People whose employment ended (each once) ÷ ((employed on the first day + on the last day) ÷ 2) × 100, also leavers and leavers within their first year | Whole calendar months, default the last twelve, at most 36 |
+| `intempus_tenure_by_group` | Average years from the start of the current employment (its first contract; contracts in a row are one employment) to the reference day | Today, or the last day of a month that has ended |
+
+- **Own sickness** is an absence work type (`vacation_or_leave`) whose name speaks of sickness and not of a child, a relative, pregnancy or parental leave. Intempus has no field that says sickness, so the answer names every type counted and every other absence type.
+- **Approved sickness.** Only approved registrations count. The hours still waiting for approval are given as `unapprovedSickHours`, and people employed without planned norm time as `peopleWithoutNormHours`, both for the whole company and only beside a figure.
+- **At least five.** Every line covers at least five people. Smaller departments go into one line, "Other departments"; when that is under five too, it goes into the smallest line shown. A company under five gets no figure, only an explanation. There is no department or employee filter, so nobody can make a group of their own choosing.
+- **Incomplete reads give no figure.** When not everything could be read in one call, the answer says so and has no figure.
+- **Whole months.** Part of a month gives no figure, so two answers cannot be subtracted to show one day.
 
 ## Not possible via Intempus' public API
 

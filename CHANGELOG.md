@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.8.0
+
+- Three new read tools for HR figures per department, admin only (`intempus_*` on the MCP server, without the prefix
+  in the gateway), each with one fixed definition and a fixed output form (`outputSchema`):
+  - `sick_leave_by_group`: approved hours on own-sickness work types divided by the planned norm hours (Intempus Planning),
+    times 100, for whole calendar months (default the last one, at most 12). Own sickness is an absence work type
+    whose name speaks of sickness and not of a child, a relative, pregnancy or parental leave; the answer names the
+    types counted and the other absence types. A registration over several days is spread over its days by the
+    norm hours. Sickness registered in days gives no figure. Only approved registrations count; the hours still
+    waiting for approval (`unapprovedSickHours`) and the people employed without norm time (`peopleWithoutNormHours`)
+    are given for the company beside the figure.
+  - `turnover_by_group`: people whose employment ended in the period (each once) divided by the average of those employed on its first
+    and last day, times 100 (default the last twelve whole months, at most 36); also the leavers and how many left
+    within their first year. Contracts in a row are one employment; the reason for leaving is not read.
+  - `tenure_by_group`: the average years from the start of the current employment (its first contract; contracts in
+    a row are one employment) to today or the last day of a month that has ended.
+- Percentages, hours and years have one decimal, and the definitions, line names and limits are the same as in the
+  other servers' HR figures, so the figures can be compared across systems. Lines are sorted by name with "Other departments" last,
+  and an answer where not everything could be read has no figure.
+- Every line covers at least five people: smaller departments are merged into "Other departments", and that line under five
+  into the smallest line shown; a company under five gets no figure. There is no department or employee filter, and
+  the answer never holds a name, an employee id, a date for one person, a note or an absence reason.
+
 ## 0.7.0
 
 - New read tools `hours_summary` (company-wide, admin) and `my_hours_summary`

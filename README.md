@@ -32,6 +32,11 @@ Uses `intempus_list_team_work_reports`.
 
 Uses `intempus_hours_summary` (`intempus_my_hours_summary` for your own hours).
 
+**"What was the sickness absence per department last month?"**
+> Warehouse 4.2 % and Office 1.8 %, 3.1 % for the whole company. Counted: the work type "Sygdom"; a child's sickness and holiday are not.
+
+Uses `intempus_sick_leave_by_group` (also `intempus_turnover_by_group` and `intempus_tenure_by_group`). Only groups of at least five people, never a person.
+
 **"Where am I planned next week?"**
 > Monday to Wednesday on 2041 - Harbour Lofts, Thursday and Friday on 2057 - School Extension B.
 

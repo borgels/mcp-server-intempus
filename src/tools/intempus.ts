@@ -54,6 +54,17 @@ import {
   type TimeTarget,
 } from '../intempus/resources.js';
 import { HOURS_SUMMARY_OUTPUT, hoursSummary } from '../intempus/hours.js';
+import {
+  SICK_LEAVE_DESCRIPTION,
+  SICK_LEAVE_OUTPUT,
+  TENURE_DESCRIPTION,
+  TENURE_OUTPUT,
+  TURNOVER_DESCRIPTION,
+  TURNOVER_OUTPUT,
+  sickLeaveByGroup,
+  tenureByGroup,
+  turnoverByGroup,
+} from '../intempus/hr-figures.js';
 import { ApproverScope } from '../intempus/scope.js';
 import { onceInToolCall, withToolCall } from '../intempus/tool-call.js';
 
@@ -81,6 +92,15 @@ const periodShape = { from: dateSchema.optional(), to: dateSchema.optional() };
  * as the tool's outputSchema, and the SDK checks every successful answer's structuredContent against it.
  */
 const hoursSummaryOutput = z.fromJSONSchema(HOURS_SUMMARY_OUTPUT as never);
+const sickLeaveOutput = z.fromJSONSchema(SICK_LEAVE_OUTPUT as never);
+const turnoverOutput = z.fromJSONSchema(TURNOVER_OUTPUT as never);
+const tenureOutput = z.fromJSONSchema(TENURE_OUTPUT as never);
+const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM');
+/** A period of whole calendar months (src/intempus/hr-figures.ts, monthPeriod). */
+const monthPeriodShape = {
+  fromMonth: monthSchema.optional().describe('First month of the period (YYYY-MM).'),
+  toMonth: monthSchema.optional().describe('Last month of the period (YYYY-MM), a month that has ended.'),
+};
 const summaryPeriodShape = {
   fromDate: dateSchema.optional().describe('First day (YYYY-MM-DD). Default: Monday this week, or 6 days before toDate.'),
   toDate: dateSchema.optional().describe('Last day (YYYY-MM-DD). Default: Sunday this week, or 6 days after fromDate. At most 366 days in all.'),
@@ -789,6 +809,44 @@ export function registerIntempusTools(server: McpServer, client: IntempusClient,
   );
 
   register(
+    'intempus_sick_leave_by_group',
+    {
+      title: 'Sickness Absence by Department (Intempus, admin)',
+      description: SICK_LEAVE_DESCRIPTION,
+      inputSchema: monthPeriodShape,
+      outputSchema: sickLeaveOutput,
+      annotations: READ_TOOL_ANNOTATIONS,
+    },
+    async input => audited('intempus_sick_leave_by_group', input, async () => structuredResult(await sickLeaveByGroup(client, input))),
+  );
+
+  register(
+    'intempus_turnover_by_group',
+    {
+      title: 'Staff Turnover by Department (Intempus, admin)',
+      description: TURNOVER_DESCRIPTION,
+      inputSchema: monthPeriodShape,
+      outputSchema: turnoverOutput,
+      annotations: READ_TOOL_ANNOTATIONS,
+    },
+    async input => audited('intempus_turnover_by_group', input, async () => structuredResult(await turnoverByGroup(client, input))),
+  );
+
+  register(
+    'intempus_tenure_by_group',
+    {
+      title: 'Length of Service by Department (Intempus, admin)',
+      description: TENURE_DESCRIPTION,
+      inputSchema: {
+        asOfMonth: monthSchema.optional().describe('The reference day is the last day of this month (YYYY-MM, a month that has ended). Default today.'),
+      },
+      outputSchema: tenureOutput,
+      annotations: READ_TOOL_ANNOTATIONS,
+    },
+    async input => audited('intempus_tenure_by_group', input, async () => structuredResult(await tenureByGroup(client, input))),
+  );
+
+  register(
     'intempus_manage_work_report',
     {
       title: 'Create/Update Work Report (Intempus, admin)',
@@ -1361,6 +1419,9 @@ function auditTarget(input: unknown): unknown {
     date: value.date,
     from: value.from,
     to: value.to,
+    fromMonth: value.fromMonth,
+    toMonth: value.toMonth,
+    asOfMonth: value.asOfMonth,
     query: value.query,
   };
 }
