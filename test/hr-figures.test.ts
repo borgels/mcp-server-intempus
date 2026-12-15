@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MIN_GROUP,
-  OTHERS,
   employmentsOf,
   isOwnSicknessType,
   mergeGroups,
-  monthPeriod,
+  fixedPeriod,
+  periodKind,
   sickLeaveByGroup,
   tenureByGroup,
   turnoverByGroup,
@@ -99,13 +99,32 @@ function noPersonIn(result: unknown): void {
 }
 
 describe('periods', () => {
-  it('are whole calendar months that have ended', () => {
-    expect(monthPeriod(undefined, undefined, 1, 12)).toEqual({ fromDate: '2026-11-01', toDate: '2026-11-30', months: 1 });
-    expect(monthPeriod(undefined, undefined, 12, 24)).toEqual({ fromDate: '2025-12-01', toDate: '2026-11-30', months: 12 });
-    expect(monthPeriod('2026-02', undefined, 1, 12)).toEqual({ fromDate: '2026-02-01', toDate: '2026-02-28', months: 1 });
-    expect(() => monthPeriod(undefined, '2026-12', 1, 12)).toThrow(/whole calendar months/);
-    expect(() => monthPeriod('2026-05', '2026-04', 1, 12)).toThrow(/before/);
-    expect(() => monthPeriod('2024-01', '2026-11', 1, 12)).toThrow(/longer than 12/);
+  it('are one calendar month, quarter or year that has ended', () => {
+    expect(fixedPeriod(undefined, undefined, 'month')).toEqual({ fromDate: '2026-11-01', toDate: '2026-11-30', months: 1, kind: 'month' });
+    expect(fixedPeriod(undefined, undefined, 'year')).toEqual({ fromDate: '2025-01-01', toDate: '2025-12-31', months: 12, kind: 'year' });
+    expect(fixedPeriod('2026-02', undefined, 'year')).toEqual({ fromDate: '2026-02-01', toDate: '2026-02-28', months: 1, kind: 'month' });
+    expect(fixedPeriod(undefined, '2026-03', 'year')).toEqual({ fromDate: '2026-03-01', toDate: '2026-03-31', months: 1, kind: 'month' });
+    expect(fixedPeriod('2026-07', '2026-09', 'month')).toEqual({ fromDate: '2026-07-01', toDate: '2026-09-30', months: 3, kind: 'quarter' });
+    expect(fixedPeriod('2025-01', '2025-12', 'month')).toEqual({ fromDate: '2025-01-01', toDate: '2025-12-31', months: 12, kind: 'year' });
+  });
+
+  it('refuse every other span, and a period that has not ended, with the choices', () => {
+    for (const [from, to] of [
+      ['2026-05', '2026-04'],
+      ['2026-01', '2026-02'],
+      ['2026-02', '2026-04'],
+      ['2026-01', '2026-06'],
+      ['2025-12', '2026-11'],
+      ['2024-01', '2025-12'],
+      ['2025-02', '2026-01'],
+    ] as const) {
+      expect(() => fixedPeriod(from, to, 'month'), `${from}..${to}`).toThrow(/fixed periods only.*calendar quarter/);
+    }
+    expect(() => fixedPeriod(undefined, '2026-12', 'month')).toThrow(/has not ended/);
+    expect(() => fixedPeriod('2026-10', '2026-12', 'month')).toThrow(/has not ended/);
+    expect(() => fixedPeriod('2026-01', '2026-12', 'month')).toThrow(/has not ended/);
+    expect(periodKind('2026-04', '2026-06')).toBe('quarter');
+    expect(periodKind('2026-03', '2026-05')).toBeUndefined();
   });
 });
 
@@ -141,25 +160,25 @@ describe('mergeGroups', () => {
   it('never shows a line under five, and shows the small groups together when they are five or more', () => {
     const merged = mergeGroups(
       [
-        { name: 'A', people: 9, sums: 9 },
-        { name: 'B', people: 3, sums: 3 },
-        { name: 'C', people: 2, sums: 2 },
+        { name: 'A', kind: 'department', people: 9, sums: 9 },
+        { name: 'B', kind: 'department', people: 3, sums: 3 },
+        { name: null, kind: 'noDepartment', people: 2, sums: 2 },
       ],
       add,
       zero,
     );
-    expect(merged.map(line => [line.name, line.people, line.mergedGroups])).toEqual([
-      ['A', 9, 0],
-      [OTHERS, 5, 2],
+    expect(merged.map(line => [line.name, line.kind, line.people, line.mergedGroups])).toEqual([
+      ['A', 'department', 9, 0],
+      [null, 'other', 5, 2],
     ]);
   });
 
   it('puts small groups under five together into the smallest line shown', () => {
     const merged = mergeGroups(
       [
-        { name: 'A', people: 9, sums: 9 },
-        { name: 'B', people: 6, sums: 6 },
-        { name: 'C', people: 1, sums: 1 },
+        { name: 'A', kind: 'department', people: 9, sums: 9 },
+        { name: 'B', kind: 'department', people: 6, sums: 6 },
+        { name: 'C', kind: 'department', people: 1, sums: 1 },
       ],
       add,
       zero,
@@ -188,13 +207,13 @@ describe('sickness absence by department', () => {
       ],
     });
     const result = await sickLeaveByGroup(fake.client(), {});
-    expect(result.period).toEqual({ fromDate: '2026-11-01', toDate: '2026-11-30', months: 1 });
+    expect(result.period).toEqual({ fromDate: '2026-11-01', toDate: '2026-11-30', months: 1, kind: 'month' });
     expect(result.countedAbsenceTypes).toEqual(['Sygdom']);
     expect(result.otherAbsenceTypes).toEqual(['Barn syg', 'Ferie']);
     expect(result.explanation).toBeNull();
     expect(result.groups).toEqual([
-      { group: 'Kontor', mergedGroups: 2, people: 8, normHours: 80, sickHours: 0, sickLeavePercent: 0 },
-      { group: 'Lager', mergedGroups: 0, people: 6, normHours: 60, sickHours: 5, sickLeavePercent: 8.3 },
+      { group: 'Kontor', kind: 'department', mergedGroups: 2, people: 8, normHours: 80, sickHours: 0, sickLeavePercent: 0 },
+      { group: 'Lager', kind: 'department', mergedGroups: 0, people: 6, normHours: 60, sickHours: 5, sickLeavePercent: 8.3 },
     ]);
     expect(result.total).toEqual({ people: 14, normHours: 140, sickHours: 5, sickLeavePercent: 3.6 });
     expect(result.unapprovedSickHours).toBe(4);
@@ -231,7 +250,7 @@ describe('sickness absence by department', () => {
   it('gives no figure for part of a month, and none when the company is under five', async () => {
     const people = company().slice(0, 4);
     const fake = world(people, { planned_work_report: normFor(people), work_report: [sick(800, 1, 70, '2026-11-02', '5')] });
-    await expect(sickLeaveByGroup(fake.client(), { toMonth: '2026-12' })).rejects.toThrow(/whole calendar months/);
+    await expect(sickLeaveByGroup(fake.client(), { toMonth: '2026-12' })).rejects.toThrow(/has not ended/);
     const result = await sickLeaveByGroup(fake.client(), {});
     expect(result.groups).toEqual([]);
     expect(result.total).toBeNull();
@@ -248,12 +267,13 @@ describe('sickness absence by department', () => {
 });
 
 describe('staff turnover by department', () => {
-  it('divides leavers by the average employed over the last twelve whole months', async () => {
-    const result = await turnoverByGroup(world(company()).client(), {});
-    expect(result.period).toEqual({ fromDate: '2025-12-01', toDate: '2026-11-30', months: 12 });
+  it('divides leavers by the average employed over a quarter', async () => {
+    const result = await turnoverByGroup(world(company()).client(), { fromMonth: '2026-07', toMonth: '2026-09' });
+    expect(result.period).toEqual({ fromDate: '2026-07-01', toDate: '2026-09-30', months: 3, kind: 'quarter' });
     expect(result.groups).toEqual([
       {
         group: 'Kontor',
+        kind: 'department',
         mergedGroups: 2,
         people: 8,
         employedAtStart: 8,
@@ -265,33 +285,36 @@ describe('staff turnover by department', () => {
       },
       {
         group: 'Lager',
+        kind: 'department',
         mergedGroups: 0,
         people: 7,
-        employedAtStart: 6,
+        employedAtStart: 7,
         employedAtEnd: 6,
-        averageEmployed: 6,
+        averageEmployed: 6.5,
         leavers: 1,
         leaversWithinFirstYear: 1,
-        turnoverPercent: 16.7,
+        turnoverPercent: 15.4,
       },
     ]);
-    expect(result.total).toMatchObject({ people: 15, leavers: 1, averageEmployed: 14, turnoverPercent: 7.1 });
+    expect(result.total).toMatchObject({ people: 15, leavers: 1, averageEmployed: 14.5, turnoverPercent: 6.9 });
     noPersonIn(result);
   });
 
   it('does not count a new contract right after the last one as leaving', async () => {
     const people = company();
     people[0]!.contracts = [['2020-01-01', '2026-05-31'], ['2026-06-01', null]];
-    const result = await turnoverByGroup(world(people).client(), {});
-    expect(result.total).toMatchObject({ leavers: 1 });
+    const result = await turnoverByGroup(world(people).client(), { fromMonth: '2026-04', toMonth: '2026-06' });
+    expect(result.total).toMatchObject({ leavers: 0 });
   });
 });
 
 describe('staff turnover, more', () => {
   it('counts a person with two ended employments in the period once', async () => {
     const people = company();
-    people[6]!.contracts = [['2025-01-01', '2025-12-31'], ['2026-03-01', '2026-08-31']];
+    people[6]!.contracts = [['2025-01-01', '2025-03-31'], ['2025-06-01', '2025-08-31']];
+    // The default: the last whole calendar year, 2025.
     const result = await turnoverByGroup(world(people).client(), {});
+    expect(result.period.kind).toBe('year');
     expect(result.total).toMatchObject({ leavers: 1, leaversWithinFirstYear: 1 });
   });
 
@@ -303,25 +326,50 @@ describe('staff turnover, more', () => {
 });
 
 describe('sickness registered in days', () => {
-  it('gives no figure when sickness in the period is in days, but says it only when there would be a figure', async () => {
+  it("counts a day as that day's norm hours, spread over the planned working days", async () => {
     const people = company();
+    // One day on 2 November, which has 10 norm hours.
     const days = { ...sick(810, 1, 70, '2026-11-02', '1'), work_type_unit: 'dage' };
-    const before = { ...sick(811, 1, 70, '2026-10-01', '1'), work_type_unit: 'dage' };
-    const big = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [days] }).client(), {});
+    const result = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [days] }).client(), {});
+    expect(result.explanation).toBeNull();
+    expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
+  });
+
+  it('counts days on no planned working day as 0 hours, and never more days than working days', async () => {
+    const people = company();
+    const weekend = { ...sick(810, 1, 70, '2026-11-07', '1'), work_type_unit: 'dage' };
+    const tooMany = { ...sick(811, 2, 70, '2026-11-02', '3'), work_type_unit: 'dage' };
+    const result = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [weekend, tooMany] }).client(), {});
+    expect(result.explanation).toBeNull();
+    // Person 1: 0 hours; person 2: 3 days on one working day, capped at that day's 10 norm hours.
+    expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
+  });
+
+  it('gives no figure for another unit, but says it only when there would be a figure', async () => {
+    const people = company();
+    const km = { ...sick(810, 1, 70, '2026-11-02', '1'), work_type_unit: 'km' };
+    const before = { ...sick(811, 1, 70, '2026-10-01', '1'), work_type_unit: 'km' };
+    const big = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [km] }).client(), {});
     expect(big.total).toBeNull();
-    expect(big.explanation).toMatch(/registered in days/);
-    // Sickness in days before the period does not block the figure.
+    expect(big.explanation).toMatch(/neither hours nor days/);
+    // Before the period it does not block the figure.
     const earlier = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [before] }).client(), {});
     expect(earlier.total).not.toBeNull();
     // Under five people: only that the group is too small, never that someone was sick.
     const few = people.slice(0, 4);
-    const small = await sickLeaveByGroup(world(few, { planned_work_report: normFor(few), work_report: [days] }).client(), {});
+    const small = await sickLeaveByGroup(world(few, { planned_work_report: normFor(few), work_report: [km] }).client(), {});
     expect(small.explanation).toMatch(/fewer than 5/);
+  });
+
+  it('refuses a span that is not a month, a quarter or a year', async () => {
+    const fake = world(company(), { planned_work_report: [], work_report: [] });
+    await expect(sickLeaveByGroup(fake.client(), { fromMonth: '2026-09', toMonth: '2026-10' })).rejects.toThrow(/fixed periods only/);
+    await expect(turnoverByGroup(fake.client(), { fromMonth: '2025-12', toMonth: '2026-11' })).rejects.toThrow(/fixed periods only/);
   });
 });
 
 describe('length of service by department', () => {
-  it('averages the years from the start of the current employment to today', async () => {
+  it('averages the years from the start of the current employment to the end of the last whole month', async () => {
     const people = company().filter(person => person.contracts[0]![1] === null);
     // A seniority date set by hand in Intempus is not read: the current employment decides.
     people[0]!.seniority = '2010-01-01';
@@ -329,12 +377,12 @@ describe('length of service by department', () => {
     people[1]!.contracts = [['2010-01-01', '2015-12-31'], ['2016-01-01', null]];
     people[2]!.contracts = [['2010-01-01', '2015-06-30'], ['2020-01-01', null]];
     const result = await tenureByGroup(world(people).client(), {});
-    expect(result.referenceDay).toBe('2026-12-15');
+    expect(result.referenceDay).toBe('2026-11-30');
     expect(result).not.toHaveProperty('startDates');
     const lager = result.groups.find(line => line.group === 'Lager')!;
     expect(lager.people).toBe(6);
-    // (5 × 6.96 years from 2020-01-01 + 16.96 from 2010-01-01) / 6.
-    expect(lager.averageYears).toBe(8.6);
+    // (5 × 6.91 years from 2020-01-01 + 16.91 from 2010-01-01) / 6 = 8.58, in whole years.
+    expect(lager.averageYears).toBe(9);
     expect(result.groups.map(line => [line.group, line.people])).toEqual([
       ['Kontor', 8],
       ['Lager', 6],

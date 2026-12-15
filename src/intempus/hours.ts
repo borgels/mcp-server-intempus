@@ -127,6 +127,13 @@ export function isHourUnit(unit: unknown): boolean {
   return key === '' || HOUR_UNITS.has(key);
 }
 
+const DAY_UNITS: ReadonlySet<string> = new Set(['dage', 'dag', 'd', 'days', 'day']);
+
+/** Whether a work type counts in days. */
+export function isDayUnit(unit: unknown): boolean {
+  return typeof unit === 'string' && DAY_UNITS.has(unit.trim().toLowerCase().replace(/\.$/, ''));
+}
+
 /** Hours are added up exactly, as whole billionths of an hour, and only the sums are rounded. */
 const NANO = 1_000_000_000n;
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;

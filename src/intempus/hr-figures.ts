@@ -1,7 +1,7 @@
 import { idFromUri, type IntempusClient, type IntempusObject } from './client.js';
 import { addDays, today } from './format.js';
 import { contractsOf, readEmployees } from './identity.js';
-import { isHourUnit, toNano } from './hours.js';
+import { isDayUnit, isHourUnit, toNano } from './hours.js';
 import { IntempusToolError } from '../errors.js';
 
 /**
@@ -19,15 +19,12 @@ type JsonSchema = { [key: string]: JsonValue };
 
 /** The fewest people a line of an HR figure covers. */
 export const MIN_GROUP = 5;
-/** The line smaller groups are merged into. */
-export const OTHERS = 'Other departments';
-/** The group of an employee without a department. */
-export const NO_DEPARTMENT = 'No department';
-/** The group of a department without a name. */
-export const UNNAMED_DEPARTMENT = 'Unnamed department';
-/** The most months sickness absence and turnover cover. */
-export const MAX_SICK_LEAVE_MONTHS = 12;
-export const MAX_TURNOVER_MONTHS = 36;
+/**
+ * What a line is: one department (`group` is its name, null when it has none), the employees without a department
+ * (noDepartment), or the smaller groups merged (other). A neutral value, so the host says it in the person's language.
+ */
+export type LineKind = 'department' | 'noDepartment' | 'other';
+export const LINE_KINDS: readonly LineKind[] = ['department', 'noDepartment', 'other'];
 /** The most rows one figure reads of a kind (100 pages of 1000, well inside the rate limit). */
 export const MAX_ROWS = 100_000;
 
@@ -48,12 +45,6 @@ export function addMonths(month: string, count: number): string {
   return `${String(Math.floor(index / 12)).padStart(4, '0')}-${String((index % 12) + 1).padStart(2, '0')}`;
 }
 
-function monthsBetween(from: string, to: string): number {
-  const [fy, fm] = from.split('-').map(Number) as [number, number];
-  const [ty, tm] = to.split('-').map(Number) as [number, number];
-  return (ty - fy) * 12 + (tm - fm) + 1;
-}
-
 /** The last month that has ended (in Denmark). */
 function lastWholeMonth(): string {
   return addMonths(today().slice(0, 7), -1);
@@ -65,44 +56,68 @@ function checkMonth(month: string | undefined): void {
   }
 }
 
-/**
- * A period of whole calendar months. Without months, the last `defaultMonths` whole months; with one, the period of
- * `defaultMonths` months from it or up to it. A month that has not ended yet is refused: part of a month gives no
- * figure.
- */
-export function monthPeriod(
-  fromMonth: string | undefined,
-  toMonth: string | undefined,
-  defaultMonths: number,
-  maxMonths: number,
-): { fromDate: string; toDate: string; months: number } {
-  checkMonth(fromMonth);
-  checkMonth(toMonth);
-  // Only fromMonth: one month for a one-month figure, else up to the last whole month (as the other servers).
-  const to = toMonth ?? (fromMonth !== undefined && defaultMonths === 1 ? fromMonth : lastWholeMonth());
-  const from = fromMonth ?? addMonths(to, -(defaultMonths - 1));
-  if (to < from) throw new IntempusToolError('Refused: toMonth is before fromMonth. Nothing was sent.');
-  if (to > lastWholeMonth()) {
-    throw new IntempusToolError(
-      `Refused: the figure is given for whole calendar months only, and ${to} has not ended yet. The last whole month is ${lastWholeMonth()}. Nothing was sent.`,
-    );
-  }
-  const months = monthsBetween(from, to);
-  if (months > maxMonths) throw new IntempusToolError(`Refused: the period is longer than ${maxMonths} months. Nothing was sent.`);
-  return { fromDate: `${from}-01`, toDate: lastDayOf(to), months };
+/** The periods a figure is given for: fixed ones only, so no two answers can be subtracted to show a smaller span. */
+export type PeriodKind = 'month' | 'quarter' | 'year';
+export const PERIOD_KINDS: readonly PeriodKind[] = ['month', 'quarter', 'year'];
+
+export const PERIOD_CHOICES =
+  'Choose one whole calendar month (fromMonth and toMonth the same, or only one of them), one calendar quarter ' +
+  '(fromMonth 2025-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2025-01 to 2025-12), that has ended.';
+
+/** The kind of a span of months, or undefined when it is not one whole month, quarter or year. */
+export function periodKind(from: string, to: string): PeriodKind | undefined {
+  if (from === to) return 'month';
+  const month = Number(from.slice(5, 7));
+  if ([1, 4, 7, 10].includes(month) && addMonths(from, 2) === to) return 'quarter';
+  if (month === 1 && to === `${from.slice(0, 4)}-12`) return 'year';
+  return undefined;
 }
 
-/** The reference day of the length of service: today, or the last day of a month that has ended. */
-export function referenceDay(asOfMonth: string | undefined): string {
-  checkMonth(asOfMonth);
-  if (asOfMonth === undefined) return today();
-  const day = lastDayOf(asOfMonth);
-  if (day > today()) {
+/** The last calendar year that has ended. */
+function lastWholeYear(): string {
+  const last = lastWholeMonth();
+  const year = Number(last.slice(0, 4)) - (last.endsWith('-12') ? 0 : 1);
+  return String(year).padStart(4, '0');
+}
+
+/**
+ * The period of a figure: one whole calendar month, one calendar quarter or one calendar year, that has ended. Without
+ * months the default (the last whole month, or the last whole calendar year); with only one of them, that month. Any
+ * other span is refused with the choices, so two answers can never be subtracted to give a part of a period.
+ */
+export function fixedPeriod(
+  fromMonth: string | undefined,
+  toMonth: string | undefined,
+  fallback: 'month' | 'year',
+): { fromDate: string; toDate: string; months: number; kind: PeriodKind } {
+  checkMonth(fromMonth);
+  checkMonth(toMonth);
+  let from = fromMonth ?? toMonth;
+  let to = toMonth ?? fromMonth;
+  if (from === undefined || to === undefined) {
+    if (fallback === 'month') from = to = lastWholeMonth();
+    else [from, to] = [`${lastWholeYear()}-01`, `${lastWholeYear()}-12`];
+  }
+  const kind = periodKind(from, to);
+  if (kind === undefined) throw new IntempusToolError(`Refused: the figure is given for fixed periods only. ${PERIOD_CHOICES} Nothing was sent.`);
+  if (to > lastWholeMonth()) {
     throw new IntempusToolError(
-      `Refused: the reference day is today or the last day of a month that has ended; ${asOfMonth} has not ended yet. Nothing was sent.`,
+      `Refused: ${to} has not ended yet, and the figure is given for whole periods only. The last whole month is ${lastWholeMonth()}. Nothing was sent.`,
     );
   }
-  return day;
+  return { fromDate: `${from}-01`, toDate: lastDayOf(to), months: kind === 'month' ? 1 : kind === 'quarter' ? 3 : 12, kind };
+}
+
+/** The reference day of the length of service: the last day of a month that has ended (default the last whole month). */
+export function referenceDay(asOfMonth: string | undefined): string {
+  checkMonth(asOfMonth);
+  const month = asOfMonth ?? lastWholeMonth();
+  if (month > lastWholeMonth()) {
+    throw new IntempusToolError(
+      `Refused: the reference day is the last day of a month that has ended, and ${month} has not ended yet. The last whole month is ${lastWholeMonth()}. Nothing was sent.`,
+    );
+  }
+  return lastDayOf(month);
 }
 
 // ---------------------------------------------------------------- groups
@@ -110,16 +125,17 @@ export function referenceDay(asOfMonth: string | undefined): string {
 /** The group of an employee: the department of the employee in Intempus (one per employee). */
 interface GroupKey {
   key: string;
-  name: string;
+  name: string | null;
+  kind: LineKind;
 }
 
 function groupOf(employee: IntempusObject, departments: ReadonlyMap<number, string>): GroupKey {
   const id = idFromUri(employee.department) ?? (isObject(employee.department) ? Number(employee.department.id) : undefined);
-  if (id === undefined || !Number.isFinite(id)) return { key: 'none', name: NO_DEPARTMENT };
+  if (id === undefined || !Number.isFinite(id)) return { key: 'none', name: null, kind: 'noDepartment' };
   const embedded = isObject(employee.department) && typeof employee.department.name === 'string' ? employee.department.name : undefined;
   const flat = typeof employee.department__name === 'string' ? employee.department__name : undefined;
   const name = (departments.get(id) ?? embedded ?? flat ?? '').trim();
-  return { key: `d${id}`, name: name || UNNAMED_DEPARTMENT };
+  return { key: `d${id}`, name: name || null, kind: 'department' };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -138,7 +154,8 @@ async function readDepartments(client: IntempusClient): Promise<{ names: Map<num
 
 /** A group while adding up: the people counted, and the sums the figure is made of. */
 export interface GroupSums<S> {
-  name: string;
+  name: string | null;
+  kind: LineKind;
   people: number;
   sums: S;
 }
@@ -150,16 +167,18 @@ export interface MergedGroup<S> extends GroupSums<S> {
 }
 
 /**
- * The lines of an answer: every group of at least MIN_GROUP people as it is; the smaller ones merged into one line,
- * OTHERS. When OTHERS is under MIN_GROUP too, it goes into the smallest line shown. So every line covers at least
- * MIN_GROUP people, and no small group is the difference between the total and the other lines. By name, OTHERS last.
+ * The lines of an answer: every group of at least MIN_GROUP people as it is; the smaller ones merged into one line of
+ * kind other. When that is under MIN_GROUP too, it goes into the smallest line shown. So every line covers at least
+ * MIN_GROUP people, and no small group is the difference between the total and the other lines. Departments by name,
+ * then noDepartment, then other.
  */
 export function mergeGroups<S>(groups: ReadonlyArray<GroupSums<S>>, add: (a: S, b: S) => S, zero: () => S): MergedGroup<S>[] {
   const big: MergedGroup<S>[] = groups.filter(group => group.people >= MIN_GROUP).map(group => ({ ...group, mergedGroups: 0 }));
   const small = groups.filter(group => group.people > 0 && group.people < MIN_GROUP);
   if (small.length > 0) {
     const others: MergedGroup<S> = {
-      name: OTHERS,
+      name: null,
+      kind: 'other',
       people: small.reduce((sum, group) => sum + group.people, 0),
       sums: small.reduce((sum, group) => add(sum, group.sums), zero()),
       mergedGroups: small.length,
@@ -167,17 +186,24 @@ export function mergeGroups<S>(groups: ReadonlyArray<GroupSums<S>>, add: (a: S, 
     if (others.people >= MIN_GROUP || big.length === 0) {
       big.push(others);
     } else {
-      const smallest = big.reduce((a, b) => (b.people < a.people || (b.people === a.people && b.name.localeCompare(a.name, 'da') > 0) ? b : a));
+      const smallest = big.reduce((a, b) => (b.people < a.people || (b.people === a.people && byLine(b, a) > 0) ? b : a));
       smallest.people += others.people;
       smallest.sums = add(smallest.sums, others.sums);
       smallest.mergedGroups += others.mergedGroups;
     }
   }
   // A line under MIN_GROUP is left only when the whole company is under it; the caller gives no figure then.
-  // By name, "Other departments" last, as in the other servers.
-  return big
-    .filter(group => group.people >= MIN_GROUP)
-    .sort((a, b) => Number(a.name === OTHERS) - Number(b.name === OTHERS) || a.name.localeCompare(b.name, 'da'));
+  return big.filter(group => group.people >= MIN_GROUP).sort(byLine);
+}
+
+/** Departments by name (unnamed last among them), then noDepartment, then other. */
+function byLine(a: { name: string | null; kind: LineKind }, b: { name: string | null; kind: LineKind }): number {
+  const order = LINE_KINDS.indexOf(a.kind) - LINE_KINDS.indexOf(b.kind);
+  if (order !== 0) return order;
+  if (a.name === b.name) return 0;
+  if (a.name === null) return 1;
+  if (b.name === null) return -1;
+  return a.name.localeCompare(b.name, 'da');
 }
 
 // ---------------------------------------------------------------- employments
@@ -235,8 +261,13 @@ const people = { type: 'integer', minimum: 0 } satisfies JsonSchema;
 const percent = { type: ['number', 'null'], description: 'Percent with one decimal; null when it cannot be computed.' } satisfies JsonSchema;
 const periodForm = {
   type: 'object',
-  properties: { fromDate: outputDate, toDate: outputDate, months: { type: 'integer', minimum: 1 } },
-  required: ['fromDate', 'toDate', 'months'],
+  properties: {
+    fromDate: outputDate,
+    toDate: outputDate,
+    months: { type: 'integer', enum: [1, 3, 12] },
+    kind: { type: 'string', enum: [...PERIOD_KINDS], description: 'One calendar month, quarter or year.' },
+  },
+  required: ['fromDate', 'toDate', 'months', 'kind'],
   additionalProperties: false,
 } satisfies JsonSchema;
 const groupingForm = { type: 'string', enum: ['department'], description: 'The grouping: the Intempus department of each employee.' } satisfies JsonSchema;
@@ -244,15 +275,23 @@ const explanationForm = {
   type: ['string', 'null'],
   description: 'Why there is no figure (too few people, nothing to count from); null when there is one.',
 } satisfies JsonSchema;
-const lineName = { type: 'string', description: `The department, "${NO_DEPARTMENT}", or "${OTHERS}" for the merged small groups.` } satisfies JsonSchema;
+const lineName = {
+  type: ['string', 'null'],
+  description: 'The name of the department in Intempus; null for the lines noDepartment and other, and for a department without a name.',
+} satisfies JsonSchema;
+const lineKind = {
+  type: 'string',
+  enum: [...LINE_KINDS],
+  description: 'department: one department; noDepartment: the employees without a department; other: the smaller groups merged.',
+} satisfies JsonSchema;
 const mergedForm = { type: 'integer', minimum: 0, description: `Groups of fewer than ${MIN_GROUP} people merged into this line.` } satisfies JsonSchema;
 
 function figureForm(line: JsonSchema, required: string[]): { group: JsonSchema; total: JsonSchema } {
   return {
     group: {
       type: 'object',
-      properties: { group: lineName, mergedGroups: mergedForm, ...line },
-      required: ['group', 'mergedGroups', ...required],
+      properties: { group: lineName, kind: lineKind, mergedGroups: mergedForm, ...line },
+      required: ['group', 'kind', 'mergedGroups', ...required],
       additionalProperties: false,
     },
     total: { type: ['object', 'null'], properties: line, required, additionalProperties: false },
@@ -286,7 +325,7 @@ export const SICK_LEAVE_OUTPUT = {
     },
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: sickLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
+    groups: { type: 'array', items: sickLine.group, description: `Every line covers at least ${MIN_GROUP} people. Departments by name, then noDepartment, then other.` },
     total: { ...sickLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
   required: ['period', 'asOf', 'grouping', 'unit', 'denominator', 'countedAbsenceTypes', 'otherAbsenceTypes', 'peopleWithoutNormHours', 'unapprovedSickHours', 'complete', 'explanation', 'groups', 'total'],
@@ -314,7 +353,7 @@ export const TURNOVER_OUTPUT = {
     grouping: groupingForm,
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: turnoverLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
+    groups: { type: 'array', items: turnoverLine.group, description: `Every line covers at least ${MIN_GROUP} people. Departments by name, then noDepartment, then other.` },
     total: { ...turnoverLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
   required: ['period', 'asOf', 'grouping', 'complete', 'explanation', 'groups', 'total'],
@@ -324,7 +363,7 @@ export const TURNOVER_OUTPUT = {
 const tenureLine = figureForm(
   {
     people: { ...people, description: 'People employed on the reference day.' },
-    averageYears: { type: ['number', 'null'], description: 'Average length of service in years, one decimal.' },
+    averageYears: { type: ['integer', 'null'], description: 'Average length of service in whole years.' },
   },
   ['people', 'averageYears'],
 );
@@ -337,7 +376,7 @@ export const TENURE_OUTPUT = {
     grouping: groupingForm,
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: tenureLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
+    groups: { type: 'array', items: tenureLine.group, description: `Every line covers at least ${MIN_GROUP} people. Departments by name, then noDepartment, then other.` },
     total: { ...tenureLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
   required: ['referenceDay', 'asOf', 'grouping', 'complete', 'explanation', 'groups', 'total'],
@@ -351,7 +390,7 @@ const INCOMPLETE = 'There is no figure: not everything needed could be read from
 function collect<S>(entries: Iterable<{ group: GroupKey; sums: S }>, add: (a: S, b: S) => S, zero: () => S): GroupSums<S>[] {
   const out = new Map<string, GroupSums<S>>();
   for (const { group, sums } of entries) {
-    const current = out.get(group.key) ?? { name: group.name, people: 0, sums: zero() };
+    const current = out.get(group.key) ?? { name: group.name, kind: group.kind, people: 0, sums: zero() };
     current.people += 1;
     current.sums = add(current.sums, sums);
     out.set(group.key, current);
@@ -366,14 +405,19 @@ function lines<S, L>(
   zero: () => S,
   line: (people: number, sums: S) => L,
   complete: boolean,
-): { explanation: string | null; groups: Array<{ group: string; mergedGroups: number } & L>; total: L | null } {
+): { explanation: string | null; groups: Array<{ group: string | null; kind: LineKind; mergedGroups: number } & L>; total: L | null } {
   if (!complete) return { explanation: INCOMPLETE, groups: [], total: null };
   const people = groups.reduce((sum, group) => sum + group.people, 0);
   if (people < MIN_GROUP) return { explanation: TOO_FEW, groups: [], total: null };
   const total = groups.reduce((sum, group) => add(sum, group.sums), zero());
   return {
     explanation: null,
-    groups: mergeGroups(groups, add, zero).map(group => ({ group: group.name, mergedGroups: group.mergedGroups, ...line(group.people, group.sums) })),
+    groups: mergeGroups(groups, add, zero).map(group => ({
+      group: group.name,
+      kind: group.kind,
+      mergedGroups: group.mergedGroups,
+      ...line(group.people, group.sums),
+    })),
     total: line(people, total),
   };
 }
@@ -427,7 +471,7 @@ function daysOf(from: string, to: string): string[] {
 }
 
 export async function sickLeaveByGroup(client: IntempusClient, input: { fromMonth?: string; toMonth?: string }) {
-  const period = monthPeriod(input.fromMonth, input.toMonth, 1, MAX_SICK_LEAVE_MONTHS);
+  const period = fixedPeriod(input.fromMonth, input.toMonth, 'month');
   const [workTypes, employees, departments, planned] = await Promise.all([
     client.listAll<IntempusObject>('work_type/', {}, 10_000),
     readEmployees(client),
@@ -503,24 +547,36 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     if ((end !== null && end > start ? end : start) < period.fromDate) continue;
     // Only the approved sickness of the people counted can block or make the figure.
     if (!counted(employee)) continue;
-    if (row.approved === true && !isHourUnit(row.work_type_unit)) {
-      otherUnit += 1;
-      continue;
-    }
+    const inHours = isHourUnit(row.work_type_unit);
+    const inDays = !inHours && isDayUnit(row.work_type_unit);
     const amount = toNano(row.amount);
     const span = end !== null && end > start ? daysOf(start, end) : [start];
     const personNorm = norm.get(employee);
     const weights = span.map(day => personNorm?.get(day) ?? 0n);
     const totalWeight = weights.reduce((a, b) => a + b, 0n);
+    const normDays = weights.filter(weight => weight > 0n).length;
+    // Neither hours nor days: it cannot be turned into hours. Days on no planned working day are 0 hours.
+    if (!inHours && !inDays) {
+      if (row.approved === true) otherUnit += 1;
+      continue;
+    }
+    if (inDays && normDays === 0) continue;
+    // Never more days than planned working days: one registration is at most the person's norm time on its days.
+    const dayAmount = inDays && amount > BigInt(normDays) * BigInt(NANO) ? BigInt(normDays) * BigInt(NANO) : amount;
     let inside = 0n;
     span.forEach((day, index) => {
       if (day < period.fromDate || day > period.toDate) return;
-      inside += totalWeight > 0n ? (amount * weights[index]!) / totalWeight : amount / BigInt(span.length);
+      if (inDays) {
+        // Days spread evenly over the planned working days, each day as that day's norm hours.
+        inside += (dayAmount * weights[index]!) / (BigInt(NANO) * BigInt(normDays));
+      } else {
+        inside += totalWeight > 0n ? (amount * weights[index]!) / totalWeight : amount / BigInt(span.length);
+      }
     });
     if (inside === 0n) continue;
     // Only approved sickness counts, as in the other servers' HR figures; the rest is summed for the company.
     if (row.approved !== true) {
-      if (isHourUnit(row.work_type_unit)) unapproved += inside;
+      unapproved += inside;
       continue;
     }
     sickHours.set(employee, (sickHours.get(employee) ?? 0n) + inside);
@@ -552,7 +608,8 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
       complete,
       peopleWithoutNormHours: 0,
       unapprovedSickHours: 0,
-      explanation: 'There is no figure: some sickness in the period is registered in days, not hours, and hours and days cannot be added up.',
+      explanation:
+        'There is no figure: some sickness in the period is registered in a unit that is neither hours nor days, so it cannot be turned into hours.',
       groups: [],
       total: null,
     };
@@ -601,7 +658,7 @@ function turnoverLineOf(count: number, sums: TurnoverSums) {
 }
 
 export async function turnoverByGroup(client: IntempusClient, input: { fromMonth?: string; toMonth?: string }) {
-  const period = monthPeriod(input.fromMonth, input.toMonth, 12, MAX_TURNOVER_MONTHS);
+  const period = fixedPeriod(input.fromMonth, input.toMonth, 'year');
   const [employees, departments] = await Promise.all([readEmployees(client), readDepartments(client)]);
   const entries = employees.flatMap(employee => {
     const employments = employmentsOf(employee);
@@ -643,7 +700,9 @@ const zeroTenure = (): TenureSums => ({ days: 0 });
 const DAYS_PER_YEAR = 365.25;
 
 function tenureLineOf(count: number, sums: TenureSums) {
-  return { people: count, averageYears: count > 0 ? round1(sums.days / count / DAYS_PER_YEAR) : null };
+  // Whole years, so the answers at two month-ends cannot be subtracted to give the length of service of one person who
+  // came or left (with one decimal they could, to about half a year).
+  return { people: count, averageYears: count > 0 ? Math.round(sums.days / count / DAYS_PER_YEAR) : null };
 }
 
 
@@ -670,35 +729,38 @@ export async function tenureByGroup(client: IntempusClient, input: { asOfMonth?:
 // ---------------------------------------------------------------- descriptions
 
 const GROUPS_NOTE =
-  `Groups are Intempus departments (each employee has one; none is "${NO_DEPARTMENT}"). Every line covers at least ${MIN_GROUP} people: ` +
-  `groups under ${MIN_GROUP} are merged into "${OTHERS}", and an "${OTHERS}" under ${MIN_GROUP} into the smallest line shown; ` +
+  `Groups are Intempus departments (each employee has one; none is the line of kind noDepartment). Every line covers at least ${MIN_GROUP} people: ` +
+  `groups under ${MIN_GROUP} are merged into one line of kind other, and that line under ${MIN_GROUP} into the smallest line shown; ` +
   `a company under ${MIN_GROUP} gets no figure, only an explanation. Always every group and the company total; no group or person filter. ` +
   'Never a name, an employee id, a date of one person, a note or an absence reason.';
 
 export const SICK_LEAVE_DESCRIPTION =
-  'Sickness absence in percent per department, for whole calendar months (default the last whole month; at most ' +
-  `${MAX_SICK_LEAVE_MONTHS}). Definition: approved hours on own-sickness work types in the period divided by the planned norm hours ` +
+  'Sickness absence in percent per department, for one calendar month, quarter or year that has ended (default the last whole ' +
+  'month). Definition: approved hours on own-sickness work types in the period divided by the planned norm hours ' +
   'in the period, times 100. Own sickness: absence work types whose name speaks of sickness ("Sygdom", "Syg", "Sygedag" …), not a ' +
   "child's sickness, pregnancy, parental leave, holiday, time off or other absence; the answer names the types counted and the others. " +
   'The norm hours are the norm time (normtid) planned for each employee in Intempus Planning; the people counted are those with norm ' +
   'hours in the period (the others are counted in peopleWithoutNormHours). Only approved registrations count; the hours still ' +
   'waiting for approval are given as unapprovedSickHours. ' +
-  'A registration over several days is spread over its days. In hours, one decimal; ' +
-  'sickness registered in days gives no figure. ' +
+  'A registration over several days is spread over its days. Sickness registered in days is spread evenly over the planned ' +
+  "working days and each day counted as that day's norm hours. In hours, one decimal. " +
+  `${PERIOD_CHOICES} ` +
   GROUPS_NOTE;
 
 export const TURNOVER_DESCRIPTION =
-  'Staff turnover in percent per department, for whole calendar months (default the last twelve whole months; at most ' +
-  `${MAX_TURNOVER_MONTHS}). Definition: people whose employment ended in the period (each once) divided by ((employed on the first day + employed on the ` +
+  'Staff turnover in percent per department, for one calendar month, quarter or year that has ended (default the last whole ' +
+  'calendar year). Definition: people whose employment ended in the period (each once) divided by ((employed on the first day + employed on the ' +
   'last day) / 2), times 100. An employment is the contracts of an employee in Intempus in a row; it ends on the end date of its last ' +
   'contract, whatever the reason (the reason is not read). A change of contract or department is not leaving. Also the number of ' +
   'leavers and how many of them left within their first year. The people counted are those employed at some time in the period, in ' +
   'their department today. The percent is for the period asked for, not per year. ' +
+  `${PERIOD_CHOICES} ` +
   GROUPS_NOTE;
 
 export const TENURE_DESCRIPTION =
-  'Average length of service per department on a reference day: today (default) or the last day of a month that has ended. ' +
-  'Definition: the average time from the start of the current employment to the reference day, of those employed on it, in years ' +
-  'with one decimal. The start is the start of the current employment (its first contract; contracts in a row are one ' +
+  'Average length of service per department on a reference day: the last day of a month that has ended (default the last ' +
+  'whole month), never another day. ' +
+  'Definition: the average time from the start of the current employment to the reference day, of those employed on it, in whole ' +
+  'years (so two answers cannot be subtracted to give one person\'s length of service). The start is the start of the current employment (its first contract; contracts in a row are one ' +
   'employment); a re-employment starts afresh. The first contract may be the day the company started using Intempus. ' +
   GROUPS_NOTE;
