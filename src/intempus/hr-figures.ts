@@ -381,7 +381,7 @@ function lines<S, L>(
 // ---------------------------------------------------------------- sickness absence
 
 /** Words that make an absence work type one about someone else or about pregnancy, never own sickness. */
-const NOT_OWN = /barn|børn|boern|child|kid|omsorg|pårørende|paaroerende|relative|graviditet|gravid|pregnan|barsel|fødsel|foedsel|maternity|paternity|adoption/;
+const NOT_OWN = /barn|børn|boern|child|kid|omsorg|pårørende|paaroerende|relative|graviditet|gravid|pregnan|parental|barsel|fødsel|foedsel|maternity|paternity|adoption/;
 /** Words that name sickness. */
 const SICK = /syg|sick|(^|[^a-z])ill(ness)?\b/;
 
@@ -489,6 +489,9 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
   let otherUnit = 0;
   /** Own-sickness hours in the period still waiting for approval: not in the figure, but said in the answer. */
   let unapproved = 0n;
+  /** Whether a person is counted: planned norm hours in the period. */
+  const counted = (employee: number): boolean =>
+    [...(norm.get(employee)?.entries() ?? [])].some(([day, hours]) => day >= period.fromDate && day <= period.toDate && hours > 0n);
   for (const row of sick.items) {
     const type = idFromUri(row.worktype) ?? (row.worktype_id !== undefined ? Number(row.worktype_id) : undefined);
     if (type === undefined || !sickIds.has(type)) continue;
@@ -498,7 +501,9 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     const end = dateOf(row.end_date);
     // A registration that ends before the period says nothing about it.
     if ((end !== null && end > start ? end : start) < period.fromDate) continue;
-    if (!isHourUnit(row.work_type_unit)) {
+    // Only the approved sickness of the people counted can block or make the figure.
+    if (!counted(employee)) continue;
+    if (row.approved === true && !isHourUnit(row.work_type_unit)) {
       otherUnit += 1;
       continue;
     }
@@ -515,7 +520,7 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     if (inside === 0n) continue;
     // Only approved sickness counts, as in the other servers' HR figures; the rest is summed for the company.
     if (row.approved !== true) {
-      if (norm.has(employee)) unapproved += inside;
+      if (isHourUnit(row.work_type_unit)) unapproved += inside;
       continue;
     }
     sickHours.set(employee, (sickHours.get(employee) ?? 0n) + inside);
