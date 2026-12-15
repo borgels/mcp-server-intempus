@@ -27,7 +27,7 @@ export const NO_DEPARTMENT = 'No department';
 export const UNNAMED_DEPARTMENT = 'Unnamed department';
 /** The most months sickness absence and turnover cover. */
 export const MAX_SICK_LEAVE_MONTHS = 12;
-export const MAX_TURNOVER_MONTHS = 24;
+export const MAX_TURNOVER_MONTHS = 36;
 /** The most rows one figure reads of a kind (100 pages of 1000, well inside the rate limit). */
 export const MAX_ROWS = 100_000;
 
@@ -78,7 +78,8 @@ export function monthPeriod(
 ): { fromDate: string; toDate: string; months: number } {
   checkMonth(fromMonth);
   checkMonth(toMonth);
-  const to = toMonth ?? (fromMonth !== undefined ? addMonths(fromMonth, defaultMonths - 1) : lastWholeMonth());
+  // Only fromMonth: one month for a one-month figure, else up to the last whole month (as the other servers).
+  const to = toMonth ?? (fromMonth !== undefined && defaultMonths === 1 ? fromMonth : lastWholeMonth());
   const from = fromMonth ?? addMonths(to, -(defaultMonths - 1));
   if (to < from) throw new IntempusToolError('Refused: toMonth is before fromMonth. Nothing was sent.');
   if (to > lastWholeMonth()) {
@@ -123,6 +124,10 @@ function groupOf(employee: IntempusObject, departments: ReadonlyMap<number, stri
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The most employees read (identity.ts, readEmployees); a list that long may be cut short. */
+const MAX_EMPLOYEES = 10_000;
+const employeesComplete = (employees: IntempusObject[]): boolean => employees.length < MAX_EMPLOYEES;
+
 async function readDepartments(client: IntempusClient): Promise<{ names: Map<number, string>; complete: boolean }> {
   const result = await client.listAll<IntempusObject>('department/', {}, 10_000);
   return {
@@ -147,7 +152,7 @@ export interface MergedGroup<S> extends GroupSums<S> {
 /**
  * The lines of an answer: every group of at least MIN_GROUP people as it is; the smaller ones merged into one line,
  * OTHERS. When OTHERS is under MIN_GROUP too, it goes into the smallest line shown. So every line covers at least
- * MIN_GROUP people, and no small group is the difference between the total and the other lines. Largest first.
+ * MIN_GROUP people, and no small group is the difference between the total and the other lines. By name, OTHERS last.
  */
 export function mergeGroups<S>(groups: ReadonlyArray<GroupSums<S>>, add: (a: S, b: S) => S, zero: () => S): MergedGroup<S>[] {
   const big: MergedGroup<S>[] = groups.filter(group => group.people >= MIN_GROUP).map(group => ({ ...group, mergedGroups: 0 }));
@@ -169,7 +174,10 @@ export function mergeGroups<S>(groups: ReadonlyArray<GroupSums<S>>, add: (a: S, 
     }
   }
   // A line under MIN_GROUP is left only when the whole company is under it; the caller gives no figure then.
-  return big.filter(group => group.people >= MIN_GROUP).sort((a, b) => b.people - a.people || a.name.localeCompare(b.name, 'da'));
+  // By name, "Other departments" last, as in the other servers.
+  return big
+    .filter(group => group.people >= MIN_GROUP)
+    .sort((a, b) => Number(a.name === OTHERS) - Number(b.name === OTHERS) || a.name.localeCompare(b.name, 'da'));
 }
 
 // ---------------------------------------------------------------- employments
@@ -271,12 +279,17 @@ export const SICK_LEAVE_OUTPUT = {
     denominator: { type: 'string', description: 'What the figure is divided by.' },
     countedAbsenceTypes: { type: 'array', items: { type: 'string' }, description: 'The work types counted as own sickness, by their name in Intempus.' },
     otherAbsenceTypes: { type: 'array', items: { type: 'string' }, description: 'The other absence work types, not counted.' },
+    peopleWithoutNormHours: { ...people, description: 'People employed in the period without planned norm time: not in the figure. 0 when there is no figure.' },
+    unapprovedSickHours: {
+      type: 'number',
+      description: 'Own-sickness hours in the period of the people counted that are not yet approved: not in the figure. 0 when there is no figure.',
+    },
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: sickLine.group, description: `Every line covers at least ${MIN_GROUP} people. Largest first.` },
+    groups: { type: 'array', items: sickLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
     total: { ...sickLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
-  required: ['period', 'asOf', 'grouping', 'unit', 'denominator', 'countedAbsenceTypes', 'otherAbsenceTypes', 'complete', 'explanation', 'groups', 'total'],
+  required: ['period', 'asOf', 'grouping', 'unit', 'denominator', 'countedAbsenceTypes', 'otherAbsenceTypes', 'peopleWithoutNormHours', 'unapprovedSickHours', 'complete', 'explanation', 'groups', 'total'],
   additionalProperties: false,
 } satisfies JsonSchema;
 
@@ -286,7 +299,7 @@ const turnoverLine = figureForm(
     employedAtStart: { ...people, description: 'Employed on the first day of the period.' },
     employedAtEnd: { ...people, description: 'Employed on the last day of the period.' },
     averageEmployed: { type: 'number', description: '(employedAtStart + employedAtEnd) / 2.' },
-    leavers: { ...people, description: 'Employments that ended in the period.' },
+    leavers: { ...people, description: 'People whose employment ended in the period (each counted once).' },
     leaversWithinFirstYear: { ...people, description: 'Of the leavers, those whose employment lasted less than a year.' },
     turnoverPercent: percent,
   },
@@ -301,7 +314,7 @@ export const TURNOVER_OUTPUT = {
     grouping: groupingForm,
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: turnoverLine.group, description: `Every line covers at least ${MIN_GROUP} people. Largest first.` },
+    groups: { type: 'array', items: turnoverLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
     total: { ...turnoverLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
   required: ['period', 'asOf', 'grouping', 'complete', 'explanation', 'groups', 'total'],
@@ -322,22 +335,12 @@ export const TENURE_OUTPUT = {
     referenceDay: outputDate,
     asOf: { ...outputDate, description: "Today's date in Denmark." },
     grouping: groupingForm,
-    startDates: {
-      type: 'object',
-      description: 'Where the start of service came from, counted over everyone in the figure.',
-      properties: {
-        seniorityDate: { ...people, description: 'The seniority date set on the employee in Intempus.' },
-        contractStart: { ...people, description: 'The start of the first contract of the current employment.' },
-      },
-      required: ['seniorityDate', 'contractStart'],
-      additionalProperties: false,
-    },
     complete: { type: 'boolean', description: 'False when not everything could be read; there is then no figure.' },
     explanation: explanationForm,
-    groups: { type: 'array', items: tenureLine.group, description: `Every line covers at least ${MIN_GROUP} people. Largest first.` },
+    groups: { type: 'array', items: tenureLine.group, description: `Every line covers at least ${MIN_GROUP} people. By name, "${OTHERS}" last.` },
     total: { ...tenureLine.total, description: `The whole company; null under ${MIN_GROUP} people.` },
   },
-  required: ['referenceDay', 'asOf', 'grouping', 'startDates', 'complete', 'explanation', 'groups', 'total'],
+  required: ['referenceDay', 'asOf', 'grouping', 'complete', 'explanation', 'groups', 'total'],
   additionalProperties: false,
 } satisfies JsonSchema;
 
@@ -380,11 +383,11 @@ function lines<S, L>(
 /** Words that make an absence work type one about someone else or about pregnancy, never own sickness. */
 const NOT_OWN = /barn|børn|boern|child|kid|omsorg|pårørende|paaroerende|relative|graviditet|gravid|pregnan|barsel|fødsel|foedsel|maternity|paternity|adoption/;
 /** Words that name sickness. */
-const SICK = /(^|[^a-zæøå])(syg|sick|ill(ness)?\b)/;
+const SICK = /syg|sick|(^|[^a-z])ill(ness)?\b/;
 
 /**
  * Whether a work type is one for the employee's own sickness: Intempus marks it as absence (`vacation_or_leave`), and
- * its name speaks of sickness ("Sygdom", "Syg", "Sygedag", "Delvis sygdom", "Sick leave" …) and not of a child, a
+ * its name speaks of sickness ("Sygdom", "Syg", "Sygedag", "Delvis sygdom", "Langtidssygdom", "Sick leave" …) and not of a child, a
  * relative, pregnancy or parental leave ("Barn syg", "Barns 1. sygedag", "Graviditetsbetinget sygdom" are not).
  * Intempus has no field that says sickness, so the name decides; the answer names every type counted.
  */
@@ -429,10 +432,11 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     client.listAll<IntempusObject>('work_type/', {}, 10_000),
     readEmployees(client),
     readDepartments(client),
-    // From 62 days before the period too: a sickness registration over several days is spread by these norm hours.
+    // From 62 days before to 62 days after the period too: a sickness registration over several days is spread by these
+    // norm hours, also over days outside the period.
     client.listAll<IntempusObject>(
       'planned_work_report/',
-      { working_hours: true, start_date__gte: addDays(period.fromDate, -62), start_date__lte: period.toDate },
+      { working_hours: true, start_date__gte: addDays(period.fromDate, -62), start_date__lte: addDays(period.toDate, 62) },
       MAX_ROWS,
     ),
   ]);
@@ -452,6 +456,8 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     return {
       ...base,
       complete: !workTypes.truncated,
+      peopleWithoutNormHours: 0,
+      unapprovedSickHours: 0,
       explanation: 'There is no figure: Intempus has no absence work type named as sickness (such as "Sygdom"), so own sickness cannot be told from other absence.',
       groups: [],
       total: null,
@@ -471,7 +477,7 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     if (row.is_draft === true || row.working_hours === false) continue;
     const employee = idFromUri(row.employee);
     const day = dateOf(row.start_date);
-    if (employee === undefined || day === null || day > period.toDate) continue;
+    if (employee === undefined || day === null) continue;
     const days = norm.get(employee) ?? new Map<string, bigint>();
     days.set(day, (days.get(day) ?? 0n) + toNano(row.amount));
     norm.set(employee, days);
@@ -481,19 +487,21 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
   // hours (evenly over its calendar days when it has none), and only the part inside the period counts.
   const sickHours = new Map<number, bigint>();
   let otherUnit = 0;
+  /** Own-sickness hours in the period still waiting for approval: not in the figure, but said in the answer. */
+  let unapproved = 0n;
   for (const row of sick.items) {
     const type = idFromUri(row.worktype) ?? (row.worktype_id !== undefined ? Number(row.worktype_id) : undefined);
     if (type === undefined || !sickIds.has(type)) continue;
-    // Only approved sickness counts, as in the other systems' HR figures.
-    if (row.approved !== true) continue;
-    if (!isHourUnit(row.work_type_unit)) {
-      otherUnit += 1;
-      continue;
-    }
     const employee = idFromUri(row.employee) ?? (row.employee_id !== undefined ? Number(row.employee_id) : undefined);
     const start = dateOf(row.start_date);
     if (employee === undefined || !Number.isFinite(employee) || start === null) continue;
     const end = dateOf(row.end_date);
+    // A registration that ends before the period says nothing about it.
+    if ((end !== null && end > start ? end : start) < period.fromDate) continue;
+    if (!isHourUnit(row.work_type_unit)) {
+      otherUnit += 1;
+      continue;
+    }
     const amount = toNano(row.amount);
     const span = end !== null && end > start ? daysOf(start, end) : [start];
     const personNorm = norm.get(employee);
@@ -504,17 +512,13 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
       if (day < period.fromDate || day > period.toDate) return;
       inside += totalWeight > 0n ? (amount * weights[index]!) / totalWeight : amount / BigInt(span.length);
     });
-    if (inside !== 0n) sickHours.set(employee, (sickHours.get(employee) ?? 0n) + inside);
-  }
-
-  if (otherUnit > 0) {
-    return {
-      ...base,
-      complete: true,
-      explanation: 'There is no figure: some sickness is registered in days, not hours, and hours and days cannot be added up.',
-      groups: [],
-      total: null,
-    };
+    if (inside === 0n) continue;
+    // Only approved sickness counts, as in the other servers' HR figures; the rest is summed for the company.
+    if (row.approved !== true) {
+      if (norm.has(employee)) unapproved += inside;
+      continue;
+    }
+    sickHours.set(employee, (sickHours.get(employee) ?? 0n) + inside);
   }
 
   // The people counted: those with planned norm hours in the period.
@@ -527,14 +531,34 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     if (normHours <= 0n) return [];
     return [{ group: groupOf(employee, departments.names), sums: { norm: normHours, sick: sickHours.get(id) ?? 0n } }];
   });
-  const complete = !workTypes.truncated && !planned.truncated && !sick.truncated && departments.complete;
+  // Employed in the period, but without planned norm time: not in the figure, and counted.
+  const withoutNorm = employees.filter(employee => {
+    const normHours = [...(norm.get(Number(employee.id))?.entries() ?? [])].some(([day, hours]) => day >= period.fromDate && day <= period.toDate && hours > 0n);
+    return !normHours && employmentsOf(employee).some(employment => employment.start <= period.toDate && (employment.end === null || employment.end >= period.fromDate));
+  }).length;
+  const complete = !workTypes.truncated && !planned.truncated && !sick.truncated && departments.complete && employeesComplete(employees);
   const groups = collect(entries, addSick, zeroSick);
   const noNorm = groups.length === 0 && complete;
   const result = lines(groups, addSick, zeroSick, sickLineOf, complete);
+  // Said only when there would otherwise be a figure: under five people it would tell that someone was sick.
+  if (result.explanation === null && otherUnit > 0) {
+    return {
+      ...base,
+      complete,
+      peopleWithoutNormHours: 0,
+      unapprovedSickHours: 0,
+      explanation: 'There is no figure: some sickness in the period is registered in days, not hours, and hours and days cannot be added up.',
+      groups: [],
+      total: null,
+    };
+  }
+  // Company-wide counts, only beside a figure (under five people they would say something about someone).
+  const extra = result.total ? { peopleWithoutNormHours: withoutNorm, unapprovedSickHours: hoursOf(unapproved) } : { peopleWithoutNormHours: 0, unapprovedSickHours: 0 };
   return {
     ...base,
     complete,
     ...result,
+    ...extra,
     explanation: noNorm
       ? 'There is no figure: no employee has planned norm time (normtid) in Intempus Planning for the period, so there is nothing to divide by.'
       : result.explanation,
@@ -578,20 +602,22 @@ export async function turnoverByGroup(client: IntempusClient, input: { fromMonth
     const employments = employmentsOf(employee);
     const inPeriod = employments.filter(employment => employment.start <= period.toDate && (employment.end === null || employment.end >= period.fromDate));
     if (inPeriod.length === 0) return [];
+    // A person who left counts once, however many employments ended; the last one decides the first year.
     const ended = inPeriod.filter(employment => employment.end !== null && employment.end <= period.toDate);
+    const lastEnded = ended.at(-1);
     return [
       {
         group: groupOf(employee, departments.names),
         sums: {
           atStart: employments.some(employment => covers(employment, period.fromDate)) ? 1 : 0,
           atEnd: employments.some(employment => covers(employment, period.toDate)) ? 1 : 0,
-          leavers: ended.length,
-          firstYear: ended.filter(employment => employment.end! < oneYearAfter(employment.start)).length,
+          leavers: lastEnded ? 1 : 0,
+          firstYear: lastEnded && lastEnded.end! < oneYearAfter(lastEnded.start) ? 1 : 0,
         },
       },
     ];
   });
-  const complete = departments.complete;
+  const complete = departments.complete && employeesComplete(employees);
   return {
     period,
     asOf: today(),
@@ -615,40 +641,22 @@ function tenureLineOf(count: number, sums: TenureSums) {
   return { people: count, averageYears: count > 0 ? round1(sums.days / count / DAYS_PER_YEAR) : null };
 }
 
-/**
- * The start of service of an employee employed on `day`: the seniority date Intempus holds for them
- * (`seniority_date`) when it lies before that day and not before the end of an earlier employment (a re-employment
- * starts afresh); otherwise the start of the current employment's first contract.
- */
-function serviceStart(employee: IntempusObject, employments: Employment[], current: Employment, day: string): { start: string; from: 'seniorityDate' | 'contractStart' } {
-  const seniority = dateOf(employee.seniority_date);
-  const earlierEnd = employments
-    .filter(employment => employment !== current && employment.end !== null && employment.end < current.start)
-    .reduce<string | null>((latest, employment) => (latest === null || employment.end! > latest ? employment.end : latest), null);
-  if (seniority !== null && seniority <= day && (earlierEnd === null || seniority > earlierEnd)) return { start: seniority, from: 'seniorityDate' };
-  return { start: current.start, from: 'contractStart' };
-}
 
 export async function tenureByGroup(client: IntempusClient, input: { asOfMonth?: string }) {
   const day = referenceDay(input.asOfMonth);
   const [employees, departments] = await Promise.all([readEmployees(client), readDepartments(client)]);
-  const startDates = { seniorityDate: 0, contractStart: 0 };
   const entries = employees.flatMap(employee => {
     const employments = employmentsOf(employee);
     const current = employments.find(employment => covers(employment, day));
     if (!current) return [];
-    const start = serviceStart(employee, employments, current, day);
-    startDates[start.from] += 1;
-    return [{ group: groupOf(employee, departments.names), sums: { days: Math.max(0, daysFrom(start.start, day)) } }];
+    return [{ group: groupOf(employee, departments.names), sums: { days: Math.max(0, daysFrom(current.start, day)) } }];
   });
-  const complete = departments.complete;
+  const complete = departments.complete && employeesComplete(employees);
   const result = lines(collect(entries, addTenure, zeroTenure), addTenure, zeroTenure, tenureLineOf, complete);
   return {
     referenceDay: day,
     asOf: today(),
     grouping: 'department' as const,
-    // Counted over the whole company, and only when there is a figure: under MIN_GROUP they say nothing.
-    startDates: result.total ? startDates : { seniorityDate: 0, contractStart: 0 },
     complete,
     ...result,
   };
@@ -668,23 +676,24 @@ export const SICK_LEAVE_DESCRIPTION =
   'in the period, times 100. Own sickness: absence work types whose name speaks of sickness ("Sygdom", "Syg", "Sygedag" …), not a ' +
   "child's sickness, pregnancy, parental leave, holiday, time off or other absence; the answer names the types counted and the others. " +
   'The norm hours are the norm time (normtid) planned for each employee in Intempus Planning; the people counted are those with norm ' +
-  'hours in the period, and sickness of others is not counted. Only approved registrations count; one still waiting for approval does not. ' +
+  'hours in the period (the others are counted in peopleWithoutNormHours). Only approved registrations count; the hours still ' +
+  'waiting for approval are given as unapprovedSickHours. ' +
   'A registration over several days is spread over its days. In hours, one decimal; ' +
   'sickness registered in days gives no figure. ' +
   GROUPS_NOTE;
 
 export const TURNOVER_DESCRIPTION =
   'Staff turnover in percent per department, for whole calendar months (default the last twelve whole months; at most ' +
-  `${MAX_TURNOVER_MONTHS}). Definition: employments that ended in the period divided by ((employed on the first day + employed on the ` +
+  `${MAX_TURNOVER_MONTHS}). Definition: people whose employment ended in the period (each once) divided by ((employed on the first day + employed on the ` +
   'last day) / 2), times 100. An employment is the contracts of an employee in Intempus in a row; it ends on the end date of its last ' +
   'contract, whatever the reason (the reason is not read). A change of contract or department is not leaving. Also the number of ' +
   'leavers and how many of them left within their first year. The people counted are those employed at some time in the period, in ' +
-  'their department today. ' +
+  'their department today. The percent is for the period asked for, not per year. ' +
   GROUPS_NOTE;
 
 export const TENURE_DESCRIPTION =
   'Average length of service per department on a reference day: today (default) or the last day of a month that has ended. ' +
   'Definition: the average time from the start of the current employment to the reference day, of those employed on it, in years ' +
-  'with one decimal. The start is the seniority date set on the employee in Intempus, or else the start of the current employment ' +
-  "(its first contract); a re-employment starts afresh. The answer counts how many starts came from each. " +
+  'with one decimal. The start is the start of the current employment (its first contract; contracts in a row are one ' +
+  'employment); a re-employment starts afresh. The first contract may be the day the company started using Intempus. ' +
   GROUPS_NOTE;

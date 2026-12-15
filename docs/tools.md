@@ -34,11 +34,13 @@ Three read tools give one figure each per Intempus department, with one fixed de
 | Tool | Definition | Period |
 |---|---|---|
 | `intempus_sick_leave_by_group` | Approved hours on own-sickness work types ÷ planned norm hours (Intempus Planning) × 100 | Whole calendar months, default the last one, at most 12 |
-| `intempus_turnover_by_group` | Employments that ended ÷ ((employed on the first day + on the last day) ÷ 2) × 100, also leavers and leavers within their first year | Whole calendar months, default the last twelve, at most 24 |
-| `intempus_tenure_by_group` | Average years from the start of the current employment (the seniority date, else the first contract of the employment) to the reference day | Today, or the last day of a month that has ended |
+| `intempus_turnover_by_group` | People whose employment ended (each once) ÷ ((employed on the first day + on the last day) ÷ 2) × 100, also leavers and leavers within their first year | Whole calendar months, default the last twelve, at most 36 |
+| `intempus_tenure_by_group` | Average years from the start of the current employment (its first contract; contracts in a row are one employment) to the reference day | Today, or the last day of a month that has ended |
 
 - **Own sickness** is an absence work type (`vacation_or_leave`) whose name speaks of sickness and not of a child, a relative, pregnancy or parental leave. Intempus has no field that says sickness, so the answer names every type counted and every other absence type.
+- **Approved sickness.** Only approved registrations count. The hours still waiting for approval are given as `unapprovedSickHours`, and people employed without planned norm time as `peopleWithoutNormHours`, both for the whole company and only beside a figure.
 - **At least five.** Every line covers at least five people. Smaller departments go into one line, "Other departments"; when that is under five too, it goes into the smallest line shown. A company under five gets no figure, only an explanation. There is no department or employee filter, so nobody can make a group of their own choosing.
+- **Incomplete reads give no figure.** When not everything could be read in one call, the answer says so and has no figure.
 - **Whole months.** Part of a month gives no figure, so two answers cannot be subtracted to show one day.
 
 ## Not possible via Intempus' public API

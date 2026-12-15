@@ -112,7 +112,7 @@ describe('periods', () => {
 describe('own sickness', () => {
   it('is an absence type named as sickness, not about a child, pregnancy or leave', () => {
     const type = (name: string, vacation_or_leave = true) => ({ id: 1, name, vacation_or_leave });
-    for (const name of ['Sygdom', 'Syg', 'Sygedag', 'Delvis sygdom', 'Sick leave']) expect(isOwnSicknessType(type(name))).toBe(true);
+    for (const name of ['Sygdom', 'Syg', 'Sygedag', 'Delvis sygdom', 'Langtidssygdom', 'Korttidssyg', 'Sick leave', 'Illness']) expect(isOwnSicknessType(type(name))).toBe(true);
     for (const name of ['Barn syg', 'Barns 1. sygedag', 'Graviditetsbetinget sygdom', 'Barsel', 'Ferie', 'Afspadsering']) {
       expect(isOwnSicknessType(type(name))).toBe(false);
     }
@@ -197,6 +197,8 @@ describe('sickness absence by department', () => {
       { group: 'Lager', mergedGroups: 0, people: 6, normHours: 60, sickHours: 5, sickLeavePercent: 8.3 },
     ]);
     expect(result.total).toEqual({ people: 14, normHours: 140, sickHours: 5, sickLeavePercent: 3.6 });
+    expect(result.unapprovedSickHours).toBe(4);
+    expect(result.peopleWithoutNormHours).toBe(0);
     noPersonIn(result);
   });
 
@@ -207,6 +209,23 @@ describe('sickness absence by department', () => {
     const fake = world(people, { planned_work_report: norm, work_report: [sick(800, 1, 70, '2026-10-30', '20', '2026-11-02')] });
     const result = await sickLeaveByGroup(fake.client(), {});
     expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
+  });
+
+  it('counts only the part in the period of a registration that runs past its end', async () => {
+    const people = company();
+    const norm = normFor(people);
+    norm.push({ id: 6002, employee: uri('employee', 1), start_date: '2026-11-30', amount: '10', working_hours: true, is_draft: false });
+    norm.push({ id: 6003, employee: uri('employee', 1), start_date: '2026-12-01', amount: '10', working_hours: true, is_draft: false });
+    const fake = world(people, { planned_work_report: norm, work_report: [sick(800, 1, 70, '2026-11-30', '20', '2026-12-01')] });
+    const result = await sickLeaveByGroup(fake.client(), {});
+    expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
+  });
+
+  it('counts people employed without norm time, beside the figure', async () => {
+    const people = company();
+    const fake = world(people, { planned_work_report: normFor(people).slice(1), work_report: [] });
+    const result = await sickLeaveByGroup(fake.client(), {});
+    expect(result.peopleWithoutNormHours).toBe(1);
   });
 
   it('gives no figure for part of a month, and none when the company is under five', async () => {
@@ -268,19 +287,58 @@ describe('staff turnover by department', () => {
   });
 });
 
+describe('staff turnover, more', () => {
+  it('counts a person with two ended employments in the period once', async () => {
+    const people = company();
+    people[6]!.contracts = [['2025-01-01', '2025-12-31'], ['2026-03-01', '2026-08-31']];
+    const result = await turnoverByGroup(world(people).client(), {});
+    expect(result.total).toMatchObject({ leavers: 1, leaversWithinFirstYear: 1 });
+  });
+
+  it('gives no figure when not everything could be read', async () => {
+    const fake = world(company());
+    fake.failWhen = (_method, path) => (path.startsWith('department') ? new Response('', { status: 500 }) : undefined);
+    await expect(turnoverByGroup(fake.client(), {})).rejects.toThrow();
+  });
+});
+
+describe('sickness registered in days', () => {
+  it('gives no figure when sickness in the period is in days, but says it only when there would be a figure', async () => {
+    const people = company();
+    const days = { ...sick(810, 1, 70, '2026-11-02', '1'), work_type_unit: 'dage' };
+    const before = { ...sick(811, 1, 70, '2026-10-01', '1'), work_type_unit: 'dage' };
+    const big = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [days] }).client(), {});
+    expect(big.total).toBeNull();
+    expect(big.explanation).toMatch(/registered in days/);
+    // Sickness in days before the period does not block the figure.
+    const earlier = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [before] }).client(), {});
+    expect(earlier.total).not.toBeNull();
+    // Under five people: only that the group is too small, never that someone was sick.
+    const few = people.slice(0, 4);
+    const small = await sickLeaveByGroup(world(few, { planned_work_report: normFor(few), work_report: [days] }).client(), {});
+    expect(small.explanation).toMatch(/fewer than 5/);
+  });
+});
+
 describe('length of service by department', () => {
   it('averages the years from the start of the current employment to today', async () => {
     const people = company().filter(person => person.contracts[0]![1] === null);
-    // A seniority date set in Intempus counts from that day.
+    // A seniority date set by hand in Intempus is not read: the current employment decides.
     people[0]!.seniority = '2010-01-01';
+    // Contracts in a row are one employment; after a gap, the new employment counts.
+    people[1]!.contracts = [['2010-01-01', '2015-12-31'], ['2016-01-01', null]];
+    people[2]!.contracts = [['2010-01-01', '2015-06-30'], ['2020-01-01', null]];
     const result = await tenureByGroup(world(people).client(), {});
     expect(result.referenceDay).toBe('2026-12-15');
-    expect(result.startDates).toEqual({ seniorityDate: 1, contractStart: 13 });
+    expect(result).not.toHaveProperty('startDates');
     const lager = result.groups.find(line => line.group === 'Lager')!;
     expect(lager.people).toBe(6);
     // (5 × 6.96 years from 2020-01-01 + 16.96 from 2010-01-01) / 6.
     expect(lager.averageYears).toBe(8.6);
-    expect(result.groups.map(line => line.people)).toEqual([8, 6]);
+    expect(result.groups.map(line => [line.group, line.people])).toEqual([
+      ['Kontor', 8],
+      ['Lager', 6],
+    ]);
     noPersonIn(result);
   });
 
