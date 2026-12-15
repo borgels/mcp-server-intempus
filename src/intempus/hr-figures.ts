@@ -62,7 +62,7 @@ export const PERIOD_KINDS: readonly PeriodKind[] = ['month', 'quarter', 'year'];
 
 export const PERIOD_CHOICES =
   'Choose one whole calendar month (fromMonth and toMonth the same, or only one of them), one calendar quarter ' +
-  '(fromMonth 2026-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2026-01 to 2026-12), that has ended.';
+  '(fromMonth 2025-01, -04, -07 or -10 and toMonth two months later) or one calendar year (2025-01 to 2025-12), that has ended.';
 
 /** The kind of a span of months, or undefined when it is not one whole month, quarter or year. */
 export function periodKind(from: string, to: string): PeriodKind | undefined {
@@ -363,7 +363,7 @@ export const TURNOVER_OUTPUT = {
 const tenureLine = figureForm(
   {
     people: { ...people, description: 'People employed on the reference day.' },
-    averageYears: { type: ['number', 'null'], description: 'Average length of service in years, one decimal.' },
+    averageYears: { type: ['integer', 'null'], description: 'Average length of service in whole years.' },
   },
   ['people', 'averageYears'],
 );
@@ -555,17 +555,20 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
     const weights = span.map(day => personNorm?.get(day) ?? 0n);
     const totalWeight = weights.reduce((a, b) => a + b, 0n);
     const normDays = weights.filter(weight => weight > 0n).length;
-    // Neither hours nor days, or days on no planned working day: it cannot be turned into hours.
-    if (!inHours && (!inDays || normDays === 0)) {
+    // Neither hours nor days: it cannot be turned into hours. Days on no planned working day are 0 hours.
+    if (!inHours && !inDays) {
       if (row.approved === true) otherUnit += 1;
       continue;
     }
+    if (inDays && normDays === 0) continue;
+    // Never more days than planned working days: one registration is at most the person's norm time on its days.
+    const dayAmount = inDays && amount > BigInt(normDays) * BigInt(NANO) ? BigInt(normDays) * BigInt(NANO) : amount;
     let inside = 0n;
     span.forEach((day, index) => {
       if (day < period.fromDate || day > period.toDate) return;
       if (inDays) {
         // Days spread evenly over the planned working days, each day as that day's norm hours.
-        inside += (amount * weights[index]!) / (BigInt(NANO) * BigInt(normDays));
+        inside += (dayAmount * weights[index]!) / (BigInt(NANO) * BigInt(normDays));
       } else {
         inside += totalWeight > 0n ? (amount * weights[index]!) / totalWeight : amount / BigInt(span.length);
       }
@@ -606,7 +609,7 @@ export async function sickLeaveByGroup(client: IntempusClient, input: { fromMont
       peopleWithoutNormHours: 0,
       unapprovedSickHours: 0,
       explanation:
-        'There is no figure: some sickness in the period is registered in a unit that is neither hours nor days, or in days on days without planned norm time, so it cannot be turned into hours.',
+        'There is no figure: some sickness in the period is registered in a unit that is neither hours nor days, so it cannot be turned into hours.',
       groups: [],
       total: null,
     };
@@ -697,7 +700,9 @@ const zeroTenure = (): TenureSums => ({ days: 0 });
 const DAYS_PER_YEAR = 365.25;
 
 function tenureLineOf(count: number, sums: TenureSums) {
-  return { people: count, averageYears: count > 0 ? round1(sums.days / count / DAYS_PER_YEAR) : null };
+  // Whole years, so the answers at two month-ends cannot be subtracted to give the length of service of one person who
+  // came or left (with one decimal they could, to about half a year).
+  return { people: count, averageYears: count > 0 ? Math.round(sums.days / count / DAYS_PER_YEAR) : null };
 }
 
 
@@ -755,7 +760,7 @@ export const TURNOVER_DESCRIPTION =
 export const TENURE_DESCRIPTION =
   'Average length of service per department on a reference day: the last day of a month that has ended (default the last ' +
   'whole month), never another day. ' +
-  'Definition: the average time from the start of the current employment to the reference day, of those employed on it, in years ' +
-  'with one decimal. The start is the start of the current employment (its first contract; contracts in a row are one ' +
+  'Definition: the average time from the start of the current employment to the reference day, of those employed on it, in whole ' +
+  'years (so two answers cannot be subtracted to give one person\'s length of service). The start is the start of the current employment (its first contract; contracts in a row are one ' +
   'employment); a re-employment starts afresh. The first contract may be the day the company started using Intempus. ' +
   GROUPS_NOTE;

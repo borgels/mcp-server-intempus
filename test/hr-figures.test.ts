@@ -335,6 +335,16 @@ describe('sickness registered in days', () => {
     expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
   });
 
+  it('counts days on no planned working day as 0 hours, and never more days than working days', async () => {
+    const people = company();
+    const weekend = { ...sick(810, 1, 70, '2026-11-07', '1'), work_type_unit: 'dage' };
+    const tooMany = { ...sick(811, 2, 70, '2026-11-02', '3'), work_type_unit: 'dage' };
+    const result = await sickLeaveByGroup(world(people, { planned_work_report: normFor(people), work_report: [weekend, tooMany] }).client(), {});
+    expect(result.explanation).toBeNull();
+    // Person 1: 0 hours; person 2: 3 days on one working day, capped at that day's 10 norm hours.
+    expect(result.groups.find(line => line.group === 'Lager')!.sickHours).toBe(10);
+  });
+
   it('gives no figure for another unit, but says it only when there would be a figure', async () => {
     const people = company();
     const km = { ...sick(810, 1, 70, '2026-11-02', '1'), work_type_unit: 'km' };
@@ -371,8 +381,8 @@ describe('length of service by department', () => {
     expect(result).not.toHaveProperty('startDates');
     const lager = result.groups.find(line => line.group === 'Lager')!;
     expect(lager.people).toBe(6);
-    // (5 × 6.91 years from 2020-01-01 + 16.91 from 2010-01-01) / 6.
-    expect(lager.averageYears).toBe(8.6);
+    // (5 × 6.91 years from 2020-01-01 + 16.91 from 2010-01-01) / 6 = 8.58, in whole years.
+    expect(lager.averageYears).toBe(9);
     expect(result.groups.map(line => [line.group, line.people])).toEqual([
       ['Kontor', 8],
       ['Lager', 6],
